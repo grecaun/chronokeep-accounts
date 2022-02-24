@@ -134,7 +134,7 @@ func (p *Postgres) dropTables() error {
 	defer cancelfunc()
 	_, err = db.Exec(
 		ctx,
-		"DROP TABLE call_record, result, person, event_year, event, api_key, account, settings;",
+		"DROP TABLE account, settings;",
 	)
 	if err != nil {
 		return fmt.Errorf("error dropping tables: %v", err)

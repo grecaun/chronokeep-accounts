@@ -121,7 +121,7 @@ func setupOld(version int) (*Postgres, error) {
 		// TRIGGERS FOR UPDATING UPDATED_AT timestamps
 		{
 			name:  "AccountTableTrigger",
-			query: "CREATE TRIGGER update_account_timestamp BEFORE UPDATE ON api_key FOR EACH ROW EXECUTE PROCEDURE account_timestamp_column();",
+			query: "CREATE TRIGGER update_account_timestamp BEFORE UPDATE ON account FOR EACH ROW EXECUTE PROCEDURE account_timestamp_column();",
 		},
 	}
 
