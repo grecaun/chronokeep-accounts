@@ -19,7 +19,7 @@ func (h Handler) Bind(group *echo.Group) {
 func (h Handler) BindRestricted(group *echo.Group) {
 	// Account handlers
 	group.POST("/account", h.GetAccount)
-	group.GET("/account/all", h.GetAccounts)
+	group.POST("/account/all", h.GetAccounts)
 	group.POST("/account/logout", h.Logout)
 	group.POST("/account/add", h.AddAccount)
 	group.PUT("/account/update", h.UpdateAccount)
