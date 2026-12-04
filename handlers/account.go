@@ -1,79 +1,70 @@
+/*
+Chronokeep Accounts - Shared Account API
+Copyright (C) 2026 James Sentinella
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
 package handlers
 
 import (
 	"chronokeep/accounts/auth"
 	"chronokeep/accounts/types"
 	"errors"
-	"fmt"
 	"net/http"
 	"time"
 
-	"github.com/golang-jwt/jwt"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	log "github.com/sirupsen/logrus"
 )
 
-const (
-	expirationWindow = time.Minute * 15
-	refreshWindow    = time.Hour * 24 * 7
-)
-
-func (h Handler) GetAccount(c echo.Context) error {
+func (h Handler) GetAccount(c *echo.Context) error {
 	var request types.GetAccountRequest
-	if err := c.Bind(&request); err != nil {
-		return getAPIError(c, http.StatusBadRequest, "Invalid Request Body", err)
+	err := c.Bind(&request)
+	if err != nil {
+		return getAPIError(c, http.StatusBadRequest, "Invalid Request", nil)
 	}
-	account, err := verifyToken(request.Token)
+	account, _, err := verifyToken(c.Request())
 	if err != nil {
 		return getAPIError(c, http.StatusUnauthorized, "Unauthorized Token", err)
 	}
-	// check if the user is trying to use a locked account
-	if account.Locked {
-		return getAPIError(c, http.StatusUnauthorized, "Account Locked", nil)
-	}
-	// only allow admins to modify accounts not their own
-	if account.Type != "admin" && request.Email != nil && account.Email != *request.Email {
+	// only allow admins to look at accounts not their own
+	if "admin" != account.Type && request.Email != nil && account.Email != *request.Email {
 		return getAPIError(c, http.StatusUnauthorized, "Unauthorized", nil)
 	}
-	email := account.Email
 	if request.Email != nil {
-		theAccount, err := database.GetAccount(*request.Email)
+		account, err = database.GetAccount(*request.Email)
 		if err != nil {
-			return getAPIError(c, http.StatusInternalServerError, "Error Retrieving Key Account", err)
+			return getAPIError(c, http.StatusInternalServerError, "Database Error", err)
 		}
-		if theAccount == nil {
+		if account == nil {
 			return getAPIError(c, http.StatusNotFound, "Account Not Found", nil)
 		}
-		email = theAccount.Email
 	}
-	// pull up the account we're giving information about
-	account, err = database.GetAccount(email)
-	if err != nil {
-		return getAPIError(c, http.StatusInternalServerError, "Database Error", err)
-	}
-	if account == nil {
-		return getAPIError(c, http.StatusNotFound, "Account Not Found", nil)
-	}
-	return c.JSON(http.StatusOK, types.AccountResponse{
+	return c.JSON(http.StatusOK, types.GetAccountResponse{
 		Account: *account,
 	})
 }
 
-func (h Handler) GetAccounts(c echo.Context) error {
-	var request types.GetAccountRequest
-	if err := c.Bind(&request); err != nil {
-		return getAPIError(c, http.StatusBadRequest, "Invalid Request Body", err)
-	}
-	account, err := verifyToken(request.Token)
+func (h Handler) GetAccounts(c *echo.Context) error {
+	account, _, err := verifyToken(c.Request())
 	if err != nil {
 		return getAPIError(c, http.StatusUnauthorized, "Unauthorized Token", err)
 	}
-	if account == nil || account.Type != "admin" {
+	if "admin" != account.Type {
 		return getAPIError(c, http.StatusUnauthorized, "Unauthorized", nil)
-	}
-	if account.Locked {
-		return getAPIError(c, http.StatusUnauthorized, "Account Locked", nil)
 	}
 	accounts, err := database.GetAccounts()
 	if err != nil {
@@ -84,20 +75,18 @@ func (h Handler) GetAccounts(c echo.Context) error {
 	})
 }
 
-func (h Handler) AddAccount(c echo.Context) error {
+func (h Handler) AddAccount(c *echo.Context) error {
 	var request types.AddAccountRequest
 	if err := c.Bind(&request); err != nil {
 		return getAPIError(c, http.StatusBadRequest, "Invalid Request Body", err)
 	}
-	account, err := verifyToken(request.Token)
+	account, _, err := verifyToken(c.Request())
 	if err != nil {
 		return getAPIError(c, http.StatusUnauthorized, "Unauthorized Token", err)
 	}
-	if account == nil || account.Type != "admin" {
+	// Only admins can add accounts.
+	if "admin" != account.Type {
 		return getAPIError(c, http.StatusUnauthorized, "Unauthorized", nil)
-	}
-	if account.Locked {
-		return getAPIError(c, http.StatusUnauthorized, "Account Locked", nil)
 	}
 	if err = request.Account.Validate(h.validate); err != nil {
 		return getAPIError(c, http.StatusBadRequest, "Invalid Account Information", err)
@@ -114,17 +103,17 @@ func (h Handler) AddAccount(c echo.Context) error {
 	if err != nil {
 		return getAPIError(c, http.StatusInternalServerError, "Unable To Add Account", err)
 	}
-	return c.JSON(http.StatusOK, types.AccountResponse{
+	return c.JSON(http.StatusOK, types.ModifyAccountResponse{
 		Account: *account,
 	})
 }
 
-func (h Handler) UpdateAccount(c echo.Context) error {
+func (h Handler) UpdateAccount(c *echo.Context) error {
 	var request types.UpdateAccountRequest
 	if err := c.Bind(&request); err != nil {
 		return getAPIError(c, http.StatusBadRequest, "Invalid Request Body", err)
 	}
-	account, err := verifyToken(request.Token)
+	account, _, err := verifyToken(c.Request())
 	if err != nil {
 		return getAPIError(c, http.StatusUnauthorized, "Unauthorized Token", err)
 	}
@@ -132,17 +121,8 @@ func (h Handler) UpdateAccount(c echo.Context) error {
 		return getAPIError(c, http.StatusBadRequest, "Invalid Account Information", err)
 	}
 	// Only admins and the owner of an account can update it.
-	if account.Type != "admin" && account.Email != request.Account.Email {
+	if "admin" != account.Type && account.Email != request.Account.Email {
 		return getAPIError(c, http.StatusUnauthorized, "Unauthorized", nil)
-	}
-	if account.Type != "admin" && account.Locked {
-		account.RefreshToken = ""
-		account.Token = ""
-		err = database.UpdateTokens(*account)
-		if err != nil {
-			return getAPIError(c, http.StatusInternalServerError, "Database Error", nil)
-		}
-		return getAPIError(c, http.StatusUnauthorized, "Account Locked", nil)
 	}
 	acc, err := database.GetAccount(request.Account.Email)
 	if err != nil {
@@ -151,8 +131,9 @@ func (h Handler) UpdateAccount(c echo.Context) error {
 	if acc == nil {
 		return getAPIError(c, http.StatusNotFound, "Account Not Found", nil)
 	}
-	if account.Type != "admin" && account.Type != request.Account.Type {
-		request.Account.Type = account.Type
+	// Only admins can change an account's type.
+	if "admin" != account.Type {
+		request.Account.Type = acc.Type
 	}
 	err = database.UpdateAccount(request.Account)
 	if err != nil {
@@ -162,22 +143,70 @@ func (h Handler) UpdateAccount(c echo.Context) error {
 	if err != nil {
 		return getAPIError(c, http.StatusInternalServerError, "Server Error", err)
 	}
-	return c.JSON(http.StatusOK, types.AccountResponse{
+	return c.JSON(http.StatusOK, types.ModifyAccountResponse{
 		Account: *account,
 	})
 }
 
-func (h Handler) DeleteAccount(c echo.Context) error {
+func (h Handler) SetAccess(c *echo.Context) error {
+	var request types.SetAccessRequest
+	if err := c.Bind(&request); err != nil {
+		return getAPIError(c, http.StatusBadRequest, "Invalid Request Body", err)
+	}
+	account, _, err := verifyToken(c.Request())
+	if err != nil {
+		return getAPIError(c, http.StatusUnauthorized, "Unauthorized Token", err)
+	}
+	// Only admins can change which APIs an account can use.
+	if "admin" != account.Type {
+		return getAPIError(c, http.StatusUnauthorized, "Unauthorized", nil)
+	}
+	if err = h.validate.Struct(request); err != nil {
+		return getAPIError(c, http.StatusBadRequest, "Bad Request", err)
+	}
+	// An empty type takes the access away, anything else has to be a type the API knows about.
+	if request.Type != "" {
+		if err = types.ValidateAccess(request.Service, request.Type); err != nil {
+			return getAPIError(c, http.StatusBadRequest, "Invalid Access", err)
+		}
+	} else if _, ok := types.ServiceTypes[request.Service]; !ok {
+		return getAPIError(c, http.StatusBadRequest, "Invalid Access", errors.New("unknown api"))
+	}
+	toChange, err := database.GetAccount(request.Email)
+	if err != nil {
+		return getAPIError(c, http.StatusInternalServerError, "Database Error", err)
+	}
+	if toChange == nil {
+		return getAPIError(c, http.StatusNotFound, "Account Not Found", nil)
+	}
+	err = database.SetAccess(toChange.Identifier, request.Service, request.Type)
+	if err != nil {
+		return getAPIError(c, http.StatusInternalServerError, "Database Error", err)
+	}
+	toChange, err = database.GetAccount(request.Email)
+	if err != nil {
+		return getAPIError(c, http.StatusInternalServerError, "Database Error", err)
+	}
+	return c.JSON(http.StatusOK, types.ModifyAccountResponse{
+		Account: *toChange,
+	})
+}
+
+func (h Handler) DeleteAccount(c *echo.Context) error {
 	var request types.DeleteAccountRequest
 	if err := c.Bind(&request); err != nil {
 		return getAPIError(c, http.StatusBadRequest, "Invalid Request Body", err)
 	}
-	account, err := verifyToken(request.Token)
+	account, _, err := verifyToken(c.Request())
 	if err != nil {
 		return getAPIError(c, http.StatusUnauthorized, "Unauthorized Token", err)
 	}
+	err = h.validate.Struct(request)
+	if len(request.Email) < 2 || err != nil {
+		return getAPIError(c, http.StatusBadRequest, "Bad Request", err)
+	}
 	// Only admins and the owner of an account can delete it.
-	if account.Type != "admin" && account.Email != request.Email {
+	if "admin" != account.Type && account.Email != request.Email {
 		return getAPIError(c, http.StatusUnauthorized, "Unauthorized", nil)
 	}
 	account, err = database.GetAccount(request.Email)
@@ -194,41 +223,57 @@ func (h Handler) DeleteAccount(c echo.Context) error {
 	return c.NoContent(http.StatusOK)
 }
 
-func (h Handler) ChangePassword(c echo.Context) error {
+func (h Handler) ChangePassword(c *echo.Context) error {
 	var request types.ChangePasswordRequest
 	if err := c.Bind(&request); err != nil {
 		return getAPIError(c, http.StatusBadRequest, "Invalid Request Body", err)
 	}
-	account, err := verifyToken(request.Token)
+	account, session, err := verifyToken(c.Request())
 	if err != nil {
 		return getAPIError(c, http.StatusUnauthorized, "Unauthorized Token", err)
 	}
-	if account == nil {
-		return getAPIError(c, http.StatusUnauthorized, "Account Not Found", nil)
+	if len(request.NewPassword) == 0 && len(request.OldPassword) == 0 && len(request.Email) == 0 {
+		return getAPIError(c, http.StatusBadRequest, "Empty Request", nil)
 	}
-	if account.Locked {
-		return getAPIError(c, http.StatusUnauthorized, "Account Locked", nil)
+	if len(request.NewPassword) < 8 {
+		return getAPIError(c, http.StatusBadRequest, "Minimum Password Length (8) Not Met", nil)
 	}
 	hashedPassword, err := auth.HashPassword(request.NewPassword)
 	if err != nil {
 		return getAPIError(c, http.StatusInternalServerError, "Server Error", err)
 	}
 	// If the user is changing their own password they need to know their old password.
-	if account.Email == request.Email {
+	if request.Email == "" || account.Email == request.Email {
 		// Verify they knew their old password.
 		err = auth.VerifyPassword(account.Password, request.OldPassword)
 		if err != nil {
 			return getAPIError(c, http.StatusUnauthorized, "Invalid Credentials", err)
 		}
-		err = database.ChangePassword(request.Email, hashedPassword)
+		err = database.ChangePassword(account.Email, hashedPassword)
+		if err != nil {
+			return getAPIError(c, http.StatusInternalServerError, "Server Error", err)
+		}
+		// Log out everywhere else, but not the device that changed it.
+		err = database.DeleteAccountSessions(account.Identifier, session.Identifier)
 		if err != nil {
 			return getAPIError(c, http.StatusInternalServerError, "Server Error", err)
 		}
 		return c.NoContent(http.StatusOK)
 		// Otherwise if an admin is changing a password for a user let them.
-	} else if account.Type == "admin" {
+	} else if "admin" == account.Type {
+		account, err = database.GetAccount(request.Email)
+		if err != nil {
+			return getAPIError(c, http.StatusInternalServerError, "Server Error", err)
+		}
+		if account == nil {
+			return getAPIError(c, http.StatusNotFound, "Unknown Email", nil)
+		}
+		err = database.ChangePassword(request.Email, hashedPassword)
+		if err != nil {
+			return getAPIError(c, http.StatusInternalServerError, "Server Error", err)
+		}
 		// Admin should log the person out when changing their password
-		err = database.ChangePassword(request.Email, hashedPassword, true)
+		err = database.DeleteAccountSessions(account.Identifier, "")
 		if err != nil {
 			return getAPIError(c, http.StatusInternalServerError, "Server Error", err)
 		}
@@ -238,120 +283,97 @@ func (h Handler) ChangePassword(c echo.Context) error {
 	return getAPIError(c, http.StatusUnauthorized, "Unauthorized", nil)
 }
 
-func (h Handler) ChangeEmail(c echo.Context) error {
+func (h Handler) ChangeEmail(c *echo.Context) error {
 	var request types.ChangeEmailRequest
 	if err := c.Bind(&request); err != nil {
 		return getAPIError(c, http.StatusBadRequest, "Invalid Request Body", err)
 	}
-	account, err := verifyToken(request.Token)
+	account, _, err := verifyToken(c.Request())
 	if err != nil {
 		return getAPIError(c, http.StatusUnauthorized, "Unauthorized Token", err)
 	}
+	if err = h.validate.Struct(request); err != nil {
+		return getAPIError(c, http.StatusBadRequest, "Invalid Email(s)", err)
+	}
 	// Only let admins change emails.
-	if account.Locked || account.Type != "admin" {
-		return getAPIError(c, http.StatusUnauthorized, "Unauthorized", nil)
+	if "admin" != account.Type {
+		return getAPIError(c, http.StatusUnauthorized, "Unauthorized", errors.New("not admin"))
+	}
+	account, err = database.GetAccount(request.OldEmail)
+	if err != nil {
+		return getAPIError(c, http.StatusInternalServerError, "Error Retrieving Account", err)
+	}
+	if account == nil {
+		return getAPIError(c, http.StatusNotFound, "Account Not Found", nil)
 	}
 	err = database.ChangeEmail(request.OldEmail, request.NewEmail)
+	if err != nil {
+		return getAPIError(c, http.StatusInternalServerError, "Server Error", err)
+	}
+	// The account has to log in again with its new email.
+	err = database.DeleteAccountSessions(account.Identifier, "")
 	if err != nil {
 		return getAPIError(c, http.StatusInternalServerError, "Server Error", err)
 	}
 	return c.NoContent(http.StatusOK)
 }
 
-func (h Handler) Login(c echo.Context) error {
+func (h Handler) Login(c *echo.Context) error {
 	log.Info("Logging in.")
 	var request types.LoginRequest
 	if err := c.Bind(&request); err != nil {
 		return getAPIError(c, http.StatusBadRequest, "Invalid Request Body", err)
 	}
-	log.Info("Bind success, getting account.")
-	// Get User
-	account, err := database.GetAccount(request.Email)
-	if err != nil {
-		return getAPIError(c, http.StatusInternalServerError, "Database Error", err)
-	}
-	if account == nil {
-		return getAPIError(c, http.StatusUnauthorized, "Invalid Credentials", errors.New("user not found"))
-	}
-	log.Info("User found.")
-	// Check if account locked. Do this before verifying password.
-	// If done after a bad actor could potentially figure out if they had a correct password by trying
-	// even after it was locked until they received the locked message.
-	if account.Locked {
-		return getAPIError(c, http.StatusUnauthorized, "Account Locked", fmt.Errorf("account locked: %+v", account))
-	}
-	log.Info("Verifying password.")
-	err = auth.VerifyPassword(account.Password, request.Password)
-	if err != nil {
-		database.InvalidPassword(*account)
+	started := time.Now()
+	account, status, err := checkLogin(request)
+	if status != http.StatusOK {
+		// Every failed login takes the same time and gets the same answer, whatever the reason, so
+		// neither shows whether the email has an account or the account is locked.
+		time.Sleep(time.Until(started.Add(loginFailureTime)))
+		if status == http.StatusInternalServerError {
+			return getAPIError(c, http.StatusInternalServerError, "Database Error", err)
+		}
 		return getAPIError(c, http.StatusUnauthorized, "Invalid Credentials", err)
 	}
-	err = database.ValidPassword(*account)
+	log.Info("Starting session.")
+	tokens, err := startSession(*account)
 	if err != nil {
-		return getAPIError(c, http.StatusInternalServerError, "Database Error", err)
-	}
-	log.Info("Generating tokens.")
-	token, refresh, err := createTokens(account.Email)
-	if err != nil || token == nil || refresh == nil {
 		return getAPIError(c, http.StatusInternalServerError, "Token Generation Error", err)
 	}
-	log.Info("Updating tokens on account.")
-	account.Token = *token
-	account.RefreshToken = *refresh
-	err = database.UpdateTokens(*account)
-	if err != nil {
-		return getAPIError(c, http.StatusInternalServerError, "Database Error", err)
-	}
-	return c.JSON(http.StatusOK, map[string]string{
-		"access_token":  *token,
-		"refresh_token": *refresh,
-	})
+	return c.JSON(http.StatusOK, tokens)
 }
 
-func (h Handler) Logout(c echo.Context) error {
-	var request types.GetAccountRequest
-	if err := c.Bind(&request); err != nil {
-		return getAPIError(c, http.StatusBadRequest, "Invalid Request Body", err)
-	}
-	account, err := verifyToken(request.Token)
+func (h Handler) Logout(c *echo.Context) error {
+	_, session, err := verifyToken(c.Request())
 	if err != nil {
 		return getAPIError(c, http.StatusUnauthorized, "Unauthorized Token", err)
 	}
-	account.Token = ""
-	account.RefreshToken = ""
-	err = database.UpdateTokens(*account)
+	// Only this device is logged out.
+	err = database.DeleteSession(session.Identifier)
 	if err != nil {
 		return getAPIError(c, http.StatusInternalServerError, "Database Error", err)
 	}
 	return c.NoContent(http.StatusOK)
 }
 
-func (h Handler) Refresh(c echo.Context) error {
+func (h Handler) Refresh(c *echo.Context) error {
 	request := types.RefreshTokenRequest{}
 	if err := c.Bind(&request); err != nil {
 		return getAPIError(c, http.StatusBadRequest, "Invalid Request Body", err)
 	}
-	rtoken, err := jwt.Parse(request.RefreshToken, func(token *jwt.Token) (interface{}, error) {
-		if _, ok := token.Method.(*jwt.SigningMethodHMAC); !ok {
-			return nil, fmt.Errorf("unexpected signing method: %v", token.Header["alg"])
-		}
-		return []byte(config.RefreshKey), nil
-	})
-	// Probably expired or doesn't exist.
+	if request.RefreshToken == "" {
+		return getAPIError(c, http.StatusUnauthorized, "Unauthorized", errors.New("no refresh token"))
+	}
+	// Each refresh token only works once, so an old one, or one from a session that's logged out
+	// or expired, won't be found.
+	session, err := database.GetSessionByRefresh(auth.HashRefreshToken(request.RefreshToken))
 	if err != nil {
-		return getAPIError(c, http.StatusUnauthorized, "Unauthorized", err)
+		return getAPIError(c, http.StatusInternalServerError, "Database Error", err)
 	}
-	// Check if valid or the claims are set
-	claims, ok := rtoken.Claims.(jwt.MapClaims)
-	if !ok || !rtoken.Valid {
-		return getAPIError(c, http.StatusUnauthorized, "Unauthorized", errors.New("token not valid or claims issue"))
+	if session == nil {
+		return getAPIError(c, http.StatusUnauthorized, "Unauthorized", errors.New("session not found"))
 	}
-	// Valid not expired token.
-	email, ok := claims["email"].(string)
-	if !ok {
-		return getAPIError(c, http.StatusUnauthorized, "Unauthorized", errors.New("email not set in token"))
-	}
-	account, err := database.GetAccount(email)
+	account, err := database.GetAccountByID(session.AccountIdentifier)
 	if err != nil {
 		return getAPIError(c, http.StatusInternalServerError, "Database Error", err)
 	}
@@ -359,46 +381,49 @@ func (h Handler) Refresh(c echo.Context) error {
 		return getAPIError(c, http.StatusUnauthorized, "Unauthorized", errors.New("account not found"))
 	}
 	if account.Locked {
-		account.RefreshToken = ""
-		account.Token = ""
-		err = database.UpdateTokens(*account)
+		err = database.DeleteAccountSessions(account.Identifier, "")
 		if err != nil {
 			return getAPIError(c, http.StatusInternalServerError, "Database Error", err)
 		}
 		return getAPIError(c, http.StatusUnauthorized, "Unauthorized", errors.New("account locked"))
 	}
-	// Verify the token matches, throw in an empty check for if the user logged out as well.
-	if account.RefreshToken != request.RefreshToken || account.RefreshToken == "" {
-		return getAPIError(c, http.StatusUnauthorized, "Unauthorized", errors.New("refresh token does not match account token"))
-	}
-	token, refresh, err := createTokens(account.Email)
+	refresh, err := auth.NewRefreshToken()
 	if err != nil {
 		return getAPIError(c, http.StatusInternalServerError, "Token Generation Error", err)
 	}
-	account.Token = *token
-	account.RefreshToken = *refresh
-	err = database.UpdateTokens(*account)
+	now := time.Now()
+	token, err := auth.CreateAccessToken(signingKey, *account, session.Identifier, now)
+	if err != nil {
+		return getAPIError(c, http.StatusInternalServerError, "Token Generation Error", err)
+	}
+	session.RefreshHash = auth.HashRefreshToken(refresh)
+	session.ExpiresAt = now.Add(auth.RefreshWindow).Unix()
+	err = database.UpdateSession(*session)
 	if err != nil {
 		return getAPIError(c, http.StatusInternalServerError, "Database Error", err)
 	}
-	return c.JSON(http.StatusOK, map[string]string{
-		"access_token":  *token,
-		"refresh_token": *refresh,
+	return c.JSON(http.StatusOK, types.LoginResponse{
+		Token:   token,
+		Refresh: refresh,
 	})
 }
 
-func (h Handler) Unlock(c echo.Context) error {
+func (h Handler) Unlock(c *echo.Context) error {
 	var request types.DeleteAccountRequest
 	if err := c.Bind(&request); err != nil {
 		return getAPIError(c, http.StatusBadRequest, "Invalid Request Body", err)
 	}
-	account, err := verifyToken(request.Token)
+	account, _, err := verifyToken(c.Request())
 	if err != nil {
 		return getAPIError(c, http.StatusUnauthorized, "Unauthorized Token", err)
 	}
 	// Only let admins unlock accounts.
-	if account.Locked || account.Type != "admin" {
+	if "admin" != account.Type {
 		return getAPIError(c, http.StatusUnauthorized, "Unauthorized", nil)
+	}
+	err = h.validate.Struct(request)
+	if len(request.Email) < 2 || err != nil {
+		return getAPIError(c, http.StatusBadRequest, "Bad Request", err)
 	}
 	toUnlock, err := database.GetAccount(request.Email)
 	if err != nil {

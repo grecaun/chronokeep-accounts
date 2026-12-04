@@ -1,3 +1,21 @@
+/*
+Chronokeep Accounts - Shared Account API
+Copyright (C) 2026 James Sentinella
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
 package postgres
 
 import (
@@ -5,15 +23,15 @@ import (
 	"chronokeep/accounts/database"
 	"chronokeep/accounts/types"
 	"chronokeep/accounts/util"
-
 	"context"
+	"strconv"
+
 	"errors"
 	"fmt"
-	"strconv"
 	"time"
 
 	"github.com/go-playground/validator/v10"
-	"github.com/jackc/pgx/v4/pgxpool"
+	"github.com/jackc/pgx/v5/pgxpool"
 	log "github.com/sirupsen/logrus"
 )
 
@@ -27,6 +45,9 @@ type Postgres struct {
 func (p *Postgres) GetDatabase(inCfg *util.Config) (*pgxpool.Pool, error) {
 	if p.db != nil {
 		return p.db, nil
+	}
+	if inCfg == nil {
+		return nil, fmt.Errorf("no valid config supplied")
 	}
 
 	p.config = inCfg
@@ -44,7 +65,14 @@ func (p *Postgres) GetDatabase(inCfg *util.Config) (*pgxpool.Pool, error) {
 		conString = conString + "?sslmode=require"
 	}
 
-	dbCon, err := pgxpool.Connect(context.Background(), conString)
+	dbCon, err := pgxpool.New(context.Background(), conString)
+	if err != nil {
+		return nil, fmt.Errorf("unable to open database connection: %v", err)
+	}
+
+	// pgxpool.New does not verify the connection
+	// therefor a ping is necessary to ensure validity
+	err = dbCon.Ping(context.Background())
 	if err != nil {
 		return nil, fmt.Errorf("unable to open database connection: %v", err)
 	}
@@ -66,27 +94,27 @@ func (p *Postgres) GetDB() (*pgxpool.Pool, error) {
 
 // Setup Automatically creates and updates tables for all of our information.
 func (p *Postgres) Setup(config *util.Config) error {
-	// Set up Validator.
+	if config == nil {
+		return fmt.Errorf("no valid config supplied")
+	}
+	// Set up Validator
 	p.validate = validator.New()
 	log.Info("Setting up database.")
 	// Connect to DB with database name.
 	_, err := p.GetDatabase(config)
 	if err != nil {
-		return fmt.Errorf("error connecting to database: %v", err)
+		return fmt.Errorf("error connecting to database; %v", err)
 	}
 
-	// Check our database version.
 	dbVersion := p.checkVersion()
 
-	// Error checking version, most likely means tables are not created.
 	if dbVersion < 1 {
 		err = p.createTables()
 		if err != nil {
 			return err
 		}
-		// Otherwise check if our database is out of date and update if necessary.
 	} else if dbVersion < database.CurrentVersion {
-		log.Info(fmt.Sprintf("Updating database from version %v to %v", dbVersion, database.CurrentVersion))
+		log.Info(fmt.Sprintf("Updating database from verison %v to %v", dbVersion, database.CurrentVersion))
 		err = p.updateTables(dbVersion, database.CurrentVersion)
 		if err != nil {
 			return err
@@ -126,7 +154,7 @@ func (p *Postgres) Setup(config *util.Config) error {
 }
 
 func (p *Postgres) dropTables() error {
-	db, err := p.GetDatabase(p.config)
+	db, err := p.GetDB()
 	if err != nil {
 		return fmt.Errorf("error connecting to database to drop tables: %v", err)
 	}
@@ -134,7 +162,7 @@ func (p *Postgres) dropTables() error {
 	defer cancelfunc()
 	_, err = db.Exec(
 		ctx,
-		"DROP TABLE account, settings;",
+		"DROP TABLE session, account_access, settings, account;",
 	)
 	if err != nil {
 		return fmt.Errorf("error dropping tables: %v", err)
@@ -175,7 +203,8 @@ func (p *Postgres) createTables() error {
 			query: "CREATE TABLE IF NOT EXISTS settings(" +
 				"name VARCHAR(200) NOT NULL, " +
 				"value VARCHAR(200) NOT NULL, " +
-				"UNIQUE (name));",
+				"UNIQUE (name)" +
+				");",
 		},
 		// ACCOUNT TABLE
 		{
@@ -188,15 +217,38 @@ func (p *Postgres) createTables() error {
 				"account_type VARCHAR(20) NOT NULL, " +
 				"account_wrong_pass INT NOT NULL DEFAULT 0, " +
 				"account_locked BOOL DEFAULT FALSE, " +
-				"account_token VARCHAR(1000) NOT NULL DEFAULT '', " +
-				"account_refresh_token VARCHAR(1000) NOT NULL DEFAULT '', " +
+				"account_locked_until BIGINT NOT NULL DEFAULT 0, " +
+				"account_lockouts INT NOT NULL DEFAULT 0, " +
 				"account_created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP, " +
-				"account_updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP," +
+				"account_updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP, " +
 				"account_deleted BOOL DEFAULT FALSE, " +
-				"account_results_api BOOL DEFAULT FALSE, " +
-				"account_remote_api BOOL DEFAULT FALSE, " +
 				"UNIQUE(account_email), " +
 				"PRIMARY KEY (account_id)" +
+				");",
+		},
+		// ACCESS TABLE - the account type for each API an account can use
+		{
+			name: "AccessTable",
+			query: "CREATE TABLE IF NOT EXISTS account_access(" +
+				"account_id BIGINT NOT NULL, " +
+				"access_service VARCHAR(50) NOT NULL, " +
+				"access_type VARCHAR(20) NOT NULL, " +
+				"UNIQUE(account_id, access_service), " +
+				"FOREIGN KEY (account_id) REFERENCES account(account_id)" +
+				");",
+		},
+		// SESSION TABLE - one row for each login on a device
+		{
+			name: "SessionTable",
+			query: "CREATE TABLE IF NOT EXISTS session(" +
+				"session_id VARCHAR(64) NOT NULL, " +
+				"account_id BIGINT NOT NULL, " +
+				"session_refresh_hash VARCHAR(64) NOT NULL, " +
+				"session_expires_at BIGINT NOT NULL, " +
+				"session_created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP, " +
+				"UNIQUE(session_refresh_hash), " +
+				"FOREIGN KEY (account_id) REFERENCES account(account_id), " +
+				"PRIMARY KEY (session_id)" +
 				");",
 		},
 		// UPDATE ACCOUNT FUNC
@@ -217,7 +269,10 @@ func (p *Postgres) createTables() error {
 		},
 	}
 
-	// Get a context and cancel function to create our tables, defer the cancel until we're done.
+	if p.db == nil {
+		return fmt.Errorf("database not setup")
+	}
+
 	ctx, cancelfunc := context.WithTimeout(context.Background(), time.Second*5)
 	defer cancelfunc()
 
@@ -229,13 +284,19 @@ func (p *Postgres) createTables() error {
 		}
 	}
 
-	p.SetSetting("version", strconv.Itoa(database.CurrentVersion))
+	err := p.SetSetting("version", strconv.Itoa(database.CurrentVersion))
+	if err != nil {
+		return err
+	}
 
 	return nil
 }
 
 func (p *Postgres) checkVersion() int {
 	log.Info("Checking database version.")
+	if p.db == nil {
+		return -1
+	}
 	ctx, cancelfunc := context.WithTimeout(context.Background(), time.Second*5)
 	defer cancelfunc()
 	var name string
@@ -254,15 +315,35 @@ func (p *Postgres) checkVersion() int {
 	return v
 }
 
+// updateTables moves the tables from one version to another. There's only been one version so far,
+// so for now it only stores the new version.
 func (p *Postgres) updateTables(oldVersion, newVersion int) error {
+	if p.db == nil {
+		return fmt.Errorf("database not set up")
+	}
+	ctx, cancelfunc := context.WithTimeout(context.Background(), time.Second*5)
+	defer cancelfunc()
+	tx, err := p.db.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("unable to start transaction: %v", err)
+	}
+	_, err = tx.Exec(
+		ctx,
+		"UPDATE settings SET value=$1 WHERE name='version';",
+		strconv.Itoa(newVersion),
+	)
+	if err != nil {
+		tx.Rollback(ctx)
+		return fmt.Errorf("error updating from version %d to %d: %v", oldVersion, newVersion, err)
+	}
+	err = tx.Commit(ctx)
+	if err != nil {
+		tx.Rollback(ctx)
+		return fmt.Errorf("error committing transaction: %v", err)
+	}
 	return nil
 }
 
-func (p *Postgres) updateDB(newdb *pgxpool.Pool) {
-	p.db = newdb
-}
-
-// Close Closes database.
 func (p *Postgres) Close() {
 	p.db.Close()
 }

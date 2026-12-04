@@ -1,0 +1,188 @@
+/*
+Chronokeep Accounts - Shared Account API
+Copyright (C) 2026 James Sentinella
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+package sqlite
+
+import (
+	"chronokeep/accounts/auth"
+	"chronokeep/accounts/database"
+	"chronokeep/accounts/types"
+	"chronokeep/accounts/util"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+)
+
+// testHash is hashed once; bcrypt at cost 14 is too slow to do for every account.
+var testHash, _ = auth.HashPassword("password")
+
+func setupTest(t *testing.T) (*SQLite, *util.Config) {
+	config := &util.Config{
+		DBName:     filepath.Join(t.TempDir(), "accounts_test.sqlite"),
+		DBDriver:   "sqlite",
+		AdminEmail: "admin@test.com",
+		AdminName:  "Admin",
+		AdminPass:  "password",
+	}
+	o := &SQLite{}
+	if err := o.Setup(config); err != nil {
+		t.Fatalf("Error setting up database: %v", err)
+	}
+	t.Cleanup(o.Close)
+	return o, config
+}
+
+func TestSetup(t *testing.T) {
+	o, config := setupTest(t)
+	assert.Equal(t, database.CurrentVersion, o.checkVersion())
+	accounts, err := o.GetAccounts()
+	assert.NoError(t, err)
+	if assert.Len(t, accounts, 1) {
+		assert.Equal(t, config.AdminEmail, accounts[0].Email)
+		assert.Equal(t, "admin", accounts[0].Type)
+	}
+	// Setting up again doesn't add another admin.
+	assert.NoError(t, o.Setup(config))
+	accounts, err = o.GetAccounts()
+	assert.NoError(t, err)
+	assert.Len(t, accounts, 1)
+	// A new database needs the admin's details.
+	empty := &SQLite{}
+	err = empty.Setup(&util.Config{DBName: filepath.Join(t.TempDir(), "empty.sqlite"), DBDriver: "sqlite"})
+	assert.Error(t, err)
+	empty.Close()
+}
+
+func TestAccountsAndAccess(t *testing.T) {
+	o, _ := setupTest(t)
+	_, err := o.AddAccount(types.Account{Name: "Plain", Email: "plain@test.com", Type: "user", Password: "password"})
+	assert.Error(t, err, "password not hashed")
+	added, err := o.AddAccount(types.Account{
+		Name:     "Runner",
+		Email:    "runner@test.com",
+		Type:     "user",
+		Password: testHash,
+		Access:   map[string]string{"results": "paid"},
+	})
+	if !assert.NoError(t, err) {
+		return
+	}
+	assert.Equal(t, "paid", added.Access["results"])
+	account, err := o.GetAccount("runner@test.com")
+	if assert.NoError(t, err) && assert.NotNil(t, account) {
+		assert.Equal(t, added.Identifier, account.Identifier)
+		assert.Equal(t, map[string]string{"results": "paid"}, account.Access)
+	}
+	assert.NoError(t, o.SetAccess(added.Identifier, "remote", "free"))
+	assert.NoError(t, o.SetAccess(added.Identifier, "results", "registration"))
+	account, err = o.GetAccountByID(added.Identifier)
+	if assert.NoError(t, err) && assert.NotNil(t, account) {
+		assert.Equal(t, map[string]string{"results": "registration", "remote": "free"}, account.Access)
+	}
+	assert.NoError(t, o.SetAccess(added.Identifier, "remote", ""))
+	accounts, err := o.GetAccounts()
+	assert.NoError(t, err)
+	if assert.Len(t, accounts, 2) {
+		assert.Equal(t, map[string]string{"results": "registration"}, accounts[1].Access)
+		assert.Empty(t, accounts[0].Access)
+	}
+	assert.NoError(t, o.UpdateAccount(types.Account{Name: "Renamed", Email: "runner@test.com", Type: "admin"}))
+	assert.NoError(t, o.ChangeEmail("runner@test.com", "new@test.com"))
+	account, err = o.GetAccount("new@test.com")
+	if assert.NoError(t, err) && assert.NotNil(t, account) {
+		assert.Equal(t, "Renamed", account.Name)
+		assert.Equal(t, "admin", account.Type)
+	}
+	assert.NoError(t, o.DeleteAccount(added.Identifier))
+	account, err = o.GetAccount("new@test.com")
+	assert.NoError(t, err)
+	assert.Nil(t, account)
+}
+
+func TestSessions(t *testing.T) {
+	o, config := setupTest(t)
+	admin, err := o.GetAccount(config.AdminEmail)
+	if !assert.NoError(t, err) || !assert.NotNil(t, admin) {
+		return
+	}
+	future := time.Now().Add(time.Hour).Unix()
+	assert.NoError(t, o.AddSession(types.Session{Identifier: "one", AccountIdentifier: admin.Identifier, RefreshHash: "hash-one", ExpiresAt: future}))
+	assert.NoError(t, o.AddSession(types.Session{Identifier: "two", AccountIdentifier: admin.Identifier, RefreshHash: "hash-two", ExpiresAt: future}))
+	assert.NoError(t, o.AddSession(types.Session{Identifier: "old", AccountIdentifier: admin.Identifier, RefreshHash: "hash-old", ExpiresAt: time.Now().Add(-time.Hour).Unix()}))
+	assert.Error(t, o.AddSession(types.Session{Identifier: "dup", AccountIdentifier: admin.Identifier, RefreshHash: "hash-one", ExpiresAt: future}), "refresh hashes are unique")
+
+	session, err := o.GetSession("one")
+	if assert.NoError(t, err) && assert.NotNil(t, session) {
+		assert.Equal(t, "hash-one", session.RefreshHash)
+	}
+	session, err = o.GetSession("old")
+	assert.NoError(t, err)
+	assert.Nil(t, session, "expired sessions aren't found")
+	session, err = o.GetSessionByRefresh("hash-two")
+	if assert.NoError(t, err) && assert.NotNil(t, session) {
+		assert.Equal(t, "two", session.Identifier)
+	}
+
+	session.RefreshHash = "hash-three"
+	assert.NoError(t, o.UpdateSession(*session))
+	session, err = o.GetSessionByRefresh("hash-two")
+	assert.NoError(t, err)
+	assert.Nil(t, session, "old refresh hash no longer works")
+	assert.Error(t, o.UpdateSession(types.Session{Identifier: "missing", RefreshHash: "x", ExpiresAt: future}))
+
+	assert.NoError(t, o.DeleteExpiredSessions())
+	assert.NoError(t, o.DeleteAccountSessions(admin.Identifier, "one"))
+	session, err = o.GetSession("two")
+	assert.NoError(t, err)
+	assert.Nil(t, session)
+	session, err = o.GetSession("one")
+	assert.NoError(t, err)
+	assert.NotNil(t, session, "kept session")
+	assert.NoError(t, o.DeleteSession("one"))
+	session, err = o.GetSession("one")
+	assert.NoError(t, err)
+	assert.Nil(t, session)
+}
+
+func TestLockingEndsSessions(t *testing.T) {
+	o, config := setupTest(t)
+	admin, err := o.GetAccount(config.AdminEmail)
+	if !assert.NoError(t, err) || !assert.NotNil(t, admin) {
+		return
+	}
+	assert.NoError(t, o.AddSession(types.Session{Identifier: "one", AccountIdentifier: admin.Identifier, RefreshHash: "hash-one", ExpiresAt: time.Now().Add(time.Hour).Unix()}))
+	for i := 0; i < database.MaxLoginAttempts; i++ {
+		assert.NoError(t, o.InvalidPassword(*admin))
+	}
+	session, err := o.GetSession("one")
+	assert.NoError(t, err)
+	assert.NotNil(t, session, "not locked yet")
+	assert.NoError(t, o.InvalidPassword(*admin))
+	admin, err = o.GetAccount(config.AdminEmail)
+	if assert.NoError(t, err) && assert.NotNil(t, admin) {
+		assert.True(t, admin.Locked)
+	}
+	session, err = o.GetSession("one")
+	assert.NoError(t, err)
+	assert.Nil(t, session, "locking logs out")
+	assert.Error(t, o.ValidPassword(*admin), "locked")
+	assert.NoError(t, o.UnlockAccount(*admin))
+	assert.NoError(t, o.ValidPassword(*admin))
+}

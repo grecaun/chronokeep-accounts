@@ -1,26 +1,75 @@
+/*
+Chronokeep Accounts - Shared Account API
+Copyright (C) 2026 James Sentinella
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
 package types
 
 import (
 	"errors"
+	"fmt"
+	"time"
 
 	"github.com/go-playground/validator/v10"
 	"golang.org/x/crypto/bcrypt"
 )
 
-// Account is a structure holding information on accounts that have access
-// to this module
+// ServiceTypes holds the APIs that use these accounts and the account types each one knows about.
+// Adding a new API to the accounts means adding it here.
+var ServiceTypes = map[string][]string{
+	"results": {"admin", "free", "paid", "registration"},
+	"remote":  {"admin", "free", "paid"},
+}
+
+// Account is a structure holding information on accounts that can log in to the APIs.
 type Account struct {
-	Identifier        int64  `json:"-"`
+	Identifier        int64  `json:"id"`
 	Password          string `json:"-"`
 	Name              string `json:"name" validate:"required"`
 	Email             string `json:"email" validate:"email,required"`
 	Type              string `json:"type" validate:"required"`
 	Locked            bool   `json:"locked"`
 	WrongPassAttempts int    `json:"-"`
-	Token             string `json:"-"`
-	RefreshToken      string `json:"-"`
-	ResultsAPI        bool   `json:"results_api"`
-	RemoteAPI         bool   `json:"remote_api"`
+	// LockedUntil is when a lock from too many wrong passwords ends, in Unix seconds.
+	LockedUntil int64 `json:"-"`
+	// Lockouts is how many times in a row the account has been locked without a successful login.
+	Lockouts int `json:"-"`
+	// Access is the account type for each API this account can use, keyed by the API's name.
+	Access map[string]string `json:"access"`
+}
+
+// CheckLock unlocks the account if its lock has run out. The stored lock stays until the next login
+// updates it, so this is called whenever an account is read.
+func (a *Account) CheckLock(now time.Time) {
+	if a.Locked && a.LockedUntil <= now.Unix() {
+		a.Locked = false
+		a.WrongPassAttempts = 0
+	}
+}
+
+// ServiceType returns the account type this account has on the given API, or an empty string if
+// it can't use it. Admins are admins on every API.
+func (a *Account) ServiceType(service string) string {
+	output := ""
+	if "admin" == a.Type {
+		output = "admin"
+	} else if a.Access != nil {
+		output = a.Access[service]
+	}
+	return output
 }
 
 // Equals is used to check if the fields of an Account other than the identifier are identical.
@@ -57,13 +106,31 @@ func (a *Account) Validate(validate *validator.Validate) error {
 	switch a.Type {
 	case "admin":
 		valid = true
-	case "free":
-		valid = true
-	case "paid":
+	case "user":
 		valid = true
 	}
 	if !valid {
 		return errors.New("invalid account type specified")
 	}
+	for service, accessType := range a.Access {
+		err := ValidateAccess(service, accessType)
+		if err != nil {
+			return err
+		}
+	}
 	return validate.Struct(a)
+}
+
+// ValidateAccess checks that the API exists and knows about the account type given for it.
+func ValidateAccess(service, accessType string) error {
+	types, ok := ServiceTypes[service]
+	if !ok {
+		return fmt.Errorf("unknown api: %v", service)
+	}
+	for _, t := range types {
+		if t == accessType {
+			return nil
+		}
+	}
+	return fmt.Errorf("invalid account type for %v: %v", service, accessType)
 }

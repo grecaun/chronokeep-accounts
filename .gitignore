@@ -19,5 +19,6 @@ vendor/
 env-bash.sh
 
 # Compiled files
-results
-results.exe
+accounts
+
+*.sqlite
