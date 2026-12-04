@@ -28,6 +28,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/assert"
@@ -176,6 +177,29 @@ func TestLockingEndsTokens(t *testing.T) {
 	login(t, h, userEmail, "password")
 }
 
+func TestAdminLock(t *testing.T) {
+	h := setupTests(t)
+	tokens := login(t, h, userEmail, "password")
+	admin := login(t, h, adminEmail, "password")
+
+	assert.Equal(t, http.StatusUnauthorized, call(t, h.Lock, types.DeleteAccountRequest{Email: adminEmail}, tokens.Token).Code)
+	assert.Equal(t, http.StatusForbidden, call(t, h.Lock, types.DeleteAccountRequest{Email: adminEmail}, admin.Token).Code, "first account")
+	assert.Equal(t, http.StatusNotFound, call(t, h.Lock, types.DeleteAccountRequest{Email: "nobody@test.com"}, admin.Token).Code)
+	assert.Equal(t, http.StatusOK, call(t, h.Lock, types.DeleteAccountRequest{Email: userEmail}, admin.Token).Code)
+	assert.Equal(t, http.StatusUnauthorized, verify(t, h, tokens.Token, "results").Code, "locking logs out")
+	assert.Equal(t, http.StatusUnauthorized, call(t, h.Login, types.LoginRequest{Email: userEmail, Password: "password"}, "").Code, "locked")
+
+	t.Log("An admin lock doesn't run out.")
+	locked, err := database.GetAccount(userEmail)
+	if assert.NoError(t, err) && assert.NotNil(t, locked) {
+		locked.CheckLock(time.Now().Add(time.Hour * 24 * 365))
+		assert.True(t, locked.Locked)
+	}
+
+	assert.Equal(t, http.StatusOK, call(t, h.Unlock, types.DeleteAccountRequest{Email: userEmail}, admin.Token).Code)
+	login(t, h, userEmail, "password")
+}
+
 func TestAdminOnly(t *testing.T) {
 	h := setupTests(t)
 	user := login(t, h, userEmail, "password")
@@ -265,6 +289,30 @@ func TestInternalKey(t *testing.T) {
 	assert.Equal(t, http.StatusNotFound, call(t, h.InternalGetAccount, types.InternalAccountRequest{Email: &missing}, "").Code)
 	assert.Equal(t, http.StatusBadRequest, call(t, h.InternalGetAccount, types.InternalAccountRequest{}, "").Code)
 	assert.Equal(t, http.StatusOK, call(t, h.PublicKey, nil, "").Code)
+
+	t.Log("Adding an account for one API.")
+	add := types.InternalAddAccountRequest{Name: "Linked", Email: "linked@test.com", Password: "password", Service: "results", Type: "registration"}
+	response = call(t, h.InternalAddAccount, add, "")
+	if assert.Equal(t, http.StatusOK, response.Code) {
+		var got types.GetAccountResponse
+		assert.NoError(t, json.Unmarshal(response.Body.Bytes(), &got))
+		assert.Equal(t, "user", got.Account.Type)
+		assert.Equal(t, map[string]string{"results": "registration"}, got.Account.Access)
+	}
+	login(t, h, "linked@test.com", "password")
+	assert.Equal(t, http.StatusConflict, call(t, h.InternalAddAccount, add, "").Code, "already there")
+	admin := add
+	admin.Email = "admin2@test.com"
+	admin.Type = "admin"
+	assert.Equal(t, http.StatusBadRequest, call(t, h.InternalAddAccount, admin, "").Code, "no admins")
+	short := add
+	short.Email = "short@test.com"
+	short.Password = "short"
+	assert.Equal(t, http.StatusBadRequest, call(t, h.InternalAddAccount, short, "").Code)
+	unknown := add
+	unknown.Email = "unknown@test.com"
+	unknown.Service = "nothing"
+	assert.Equal(t, http.StatusBadRequest, call(t, h.InternalAddAccount, unknown, "").Code)
 }
 
 func TestInternalKeyCheck(t *testing.T) {

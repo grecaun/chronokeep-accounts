@@ -408,6 +408,47 @@ func (h Handler) Refresh(c *echo.Context) error {
 	})
 }
 
+// Lock locks an account until an admin unlocks it. The first account, the one made when the
+// accounts API was set up, can't be locked, so there's always an admin who can unlock the others.
+func (h Handler) Lock(c *echo.Context) error {
+	var request types.DeleteAccountRequest
+	if err := c.Bind(&request); err != nil {
+		return getAPIError(c, http.StatusBadRequest, "Invalid Request Body", err)
+	}
+	account, _, err := verifyToken(c.Request())
+	if err != nil {
+		return getAPIError(c, http.StatusUnauthorized, "Unauthorized Token", err)
+	}
+	// Only let admins lock accounts.
+	if "admin" != account.Type {
+		return getAPIError(c, http.StatusUnauthorized, "Unauthorized", nil)
+	}
+	err = h.validate.Struct(request)
+	if len(request.Email) < 2 || err != nil {
+		return getAPIError(c, http.StatusBadRequest, "Bad Request", err)
+	}
+	toLock, err := database.GetAccount(request.Email)
+	if err != nil {
+		return getAPIError(c, http.StatusInternalServerError, "Database Error", err)
+	}
+	if toLock == nil {
+		return getAPIError(c, http.StatusNotFound, "Account Not Found", nil)
+	}
+	accounts, err := database.GetAccounts()
+	if err != nil {
+		return getAPIError(c, http.StatusInternalServerError, "Database Error", err)
+	}
+	// accounts are ordered by id, so the first one is the oldest
+	if 0 < len(accounts) && accounts[0].Identifier == toLock.Identifier {
+		return getAPIError(c, http.StatusForbidden, "First Account Cannot Be Locked", nil)
+	}
+	err = database.LockAccount(*toLock)
+	if err != nil {
+		return getAPIError(c, http.StatusInternalServerError, "Server Error", err)
+	}
+	return c.NoContent(http.StatusOK)
+}
+
 func (h Handler) Unlock(c *echo.Context) error {
 	var request types.DeleteAccountRequest
 	if err := c.Bind(&request); err != nil {

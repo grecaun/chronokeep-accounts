@@ -45,6 +45,7 @@ func (h Handler) BindRestricted(group *echo.Group) {
 	group.PUT("/account/access", h.SetAccess)
 	group.PUT("/account/password", h.ChangePassword)
 	group.PUT("/account/email", h.ChangeEmail)
+	group.POST("/account/lock", h.Lock)
 	group.POST("/account/unlock", h.Unlock)
 	group.DELETE("/account/delete", h.DeleteAccount)
 }
@@ -56,5 +57,6 @@ func (h Handler) BindInternal(group *echo.Group) {
 	group.POST("/verify", h.Verify)
 	group.POST("/account", h.InternalGetAccount)
 	group.GET("/accounts", h.InternalGetAccounts)
+	group.POST("/account/add", h.InternalAddAccount)
 	group.GET("/key", h.PublicKey)
 }

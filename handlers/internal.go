@@ -19,6 +19,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 package handlers
 
 import (
+	"chronokeep/accounts/auth"
 	"chronokeep/accounts/types"
 	"crypto/subtle"
 	"encoding/base64"
@@ -109,6 +110,52 @@ func (h Handler) InternalGetAccounts(c *echo.Context) error {
 	}
 	return c.JSON(http.StatusOK, types.GetAllAccountsResponse{
 		Accounts: accounts,
+	})
+}
+
+// InternalAddAccount lets another API add an account that can only use that API, such as results
+// making a registration account for someone to link to theirs. It can't make admins.
+func (h Handler) InternalAddAccount(c *echo.Context) error {
+	var request types.InternalAddAccountRequest
+	if err := c.Bind(&request); err != nil {
+		return getAPIError(c, http.StatusBadRequest, "Invalid Request Body", err)
+	}
+	if err := h.validate.Struct(request); err != nil {
+		return getAPIError(c, http.StatusBadRequest, "Invalid Account Information", err)
+	}
+	if "admin" == request.Type {
+		return getAPIError(c, http.StatusBadRequest, "Admins Can't Be Added Here", nil)
+	}
+	account := types.Account{
+		Name:   request.Name,
+		Email:  request.Email,
+		Type:   "user",
+		Access: map[string]string{request.Service: request.Type},
+	}
+	if err := account.Validate(h.validate); err != nil {
+		return getAPIError(c, http.StatusBadRequest, "Invalid Account Information", err)
+	}
+	if len(request.Password) < 8 {
+		return getAPIError(c, http.StatusBadRequest, "Minimum Password Length (8) Not Met", nil)
+	}
+	existing, err := database.GetAccount(request.Email)
+	if err != nil {
+		return getAPIError(c, http.StatusInternalServerError, "Database Error", err)
+	}
+	if existing != nil {
+		return getAPIError(c, http.StatusConflict, "Account Already Exists", nil)
+	}
+	password, err := auth.HashPassword(request.Password)
+	if err != nil {
+		return getAPIError(c, http.StatusInternalServerError, "Server Error", err)
+	}
+	account.Password = password
+	added, err := database.AddAccount(account)
+	if err != nil {
+		return getAPIError(c, http.StatusInternalServerError, "Unable To Add Account", err)
+	}
+	return c.JSON(http.StatusOK, types.GetAccountResponse{
+		Account: *added,
 	})
 }
 

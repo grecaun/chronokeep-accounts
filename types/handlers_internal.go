@@ -41,6 +41,16 @@ type InternalAccountRequest struct {
 	Identifier *int64  `json:"id"`
 }
 
+// InternalAddAccountRequest Struct used by an API to add an account that can only use that API,
+// such as a registration account linked to the account that made it.
+type InternalAddAccountRequest struct {
+	Name     string `json:"name" validate:"required"`
+	Email    string `json:"email" validate:"required,email"`
+	Password string `json:"password"`
+	Service  string `json:"service" validate:"required"`
+	Type     string `json:"type" validate:"required"`
+}
+
 // PublicKeyResponse Struct used to hand out the key that signs access tokens, so an API could
 // check them itself.
 type PublicKeyResponse struct {

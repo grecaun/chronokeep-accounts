@@ -434,6 +434,38 @@ func (p *Postgres) UnlockAccount(account types.Account) error {
 	return nil
 }
 
+// LockAccount Locks an account until an admin unlocks it. Locking an account also logs it out
+// everywhere.
+func (p *Postgres) LockAccount(account types.Account) error {
+	db, err := p.GetDB()
+	if err != nil {
+		return err
+	}
+	ctx, cancelfunc := context.WithTimeout(context.Background(), time.Second*5)
+	defer cancelfunc()
+	res, err := db.Exec(
+		ctx,
+		"UPDATE account SET account_locked=TRUE, account_locked_until=$1 WHERE account_email=$2;",
+		database.LockedForever,
+		account.Email,
+	)
+	if err != nil {
+		return fmt.Errorf("error locking account: %v", err)
+	}
+	if res.RowsAffected() != 1 {
+		return fmt.Errorf("error locking account, rows affected: %v", res.RowsAffected())
+	}
+	_, err = db.Exec(
+		ctx,
+		"DELETE FROM session WHERE account_id=$1;",
+		account.Identifier,
+	)
+	if err != nil {
+		return fmt.Errorf("error deleting sessions for locked account: %v", err)
+	}
+	return nil
+}
+
 // SetAccess Sets the account type an account has on an API. An empty type takes its access away.
 func (p *Postgres) SetAccess(account int64, service, accessType string) error {
 	db, err := p.GetDB()

@@ -55,7 +55,8 @@ minutes to reach that API.
 | `PUT /account/access` | Admin | `{email, service, type}`. An empty `type` takes access to that API away. |
 | `PUT /account/password` | Admin or owner | `{old_password, new_password}` for your own account; admins send `{email, new_password}`. Ends the account's other sessions. |
 | `PUT /account/email` | Admin | `{old_email, new_email}`. Ends the account's sessions. |
-| `POST /account/unlock` | Admin | `{email}`. |
+| `POST /account/lock` | Admin | `{email}`. Locks the account until an admin unlocks it, and ends its sessions. The first account can't be locked. |
+| `POST /account/unlock` | Admin | `{email}`. Ends a lock from wrong passwords or from an admin. |
 | `DELETE /account/delete` | Admin or owner | `{email}`. |
 | `/health` | Anyone | |
 
@@ -70,6 +71,7 @@ firewall should keep everyone but the other APIs away from. Every call also need
 | `POST /verify` | `{token, service}`. Returns `{account, type}`: 401 for a bad, expired or logged out token, 403 if the account can't use that API. |
 | `POST /account` | `{email}` or `{id}`. Returns `{account}`. |
 | `GET /accounts` | Every account. |
+| `POST /account/add` | `{name, email, password, service, type}`. Adds an account that can only use that API, as that type, such as a registration account results makes to link to someone's. It can't add admins. 409 if the email is taken. |
 | `GET /key` | The public key that checks access tokens. |
 | `/health` | Needs no key. |
 

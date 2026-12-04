@@ -49,6 +49,7 @@ type Database interface {
 	InvalidPassword(account types.Account) error
 	ValidPassword(account types.Account) error
 	UnlockAccount(account types.Account) error
+	LockAccount(account types.Account) error
 	// Access Functions
 	SetAccess(account int64, service, accessType string) error
 	// Session Functions

@@ -461,6 +461,42 @@ func (s *SQLite) UnlockAccount(account types.Account) error {
 	return nil
 }
 
+// LockAccount Locks an account until an admin unlocks it. Locking an account also logs it out
+// everywhere.
+func (s *SQLite) LockAccount(account types.Account) error {
+	db, err := s.GetDB()
+	if err != nil {
+		return err
+	}
+	ctx, cancelfunc := context.WithTimeout(context.Background(), time.Second*5)
+	defer cancelfunc()
+	res, err := db.ExecContext(
+		ctx,
+		"UPDATE account SET account_locked=TRUE, account_locked_until=? WHERE account_email=?;",
+		database.LockedForever,
+		account.Email,
+	)
+	if err != nil {
+		return fmt.Errorf("error locking account: %v", err)
+	}
+	rows, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("error checking rows affected on lock account: %v", err)
+	}
+	if rows != 1 {
+		return fmt.Errorf("error locking account, rows affected: %v", rows)
+	}
+	_, err = db.ExecContext(
+		ctx,
+		"DELETE FROM session WHERE account_id=?;",
+		account.Identifier,
+	)
+	if err != nil {
+		return fmt.Errorf("error deleting sessions for locked account: %v", err)
+	}
+	return nil
+}
+
 // SetAccess Sets the account type an account has on an API. An empty type takes its access away.
 func (s *SQLite) SetAccess(account int64, service, accessType string) error {
 	db, err := s.GetDB()

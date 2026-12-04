@@ -187,6 +187,32 @@ func TestLockingEndsSessions(t *testing.T) {
 	assert.NoError(t, o.ValidPassword(*admin))
 }
 
+func TestLockAccount(t *testing.T) {
+	o, config := setupTest(t)
+	admin, err := o.GetAccount(config.AdminEmail)
+	if !assert.NoError(t, err) || !assert.NotNil(t, admin) {
+		return
+	}
+	assert.NoError(t, o.AddSession(types.Session{Identifier: "one", AccountIdentifier: admin.Identifier, RefreshHash: "hash-one", ExpiresAt: time.Now().Add(time.Hour).Unix()}))
+	assert.NoError(t, o.LockAccount(*admin))
+	session, err := o.GetSession("one")
+	assert.NoError(t, err)
+	assert.Nil(t, session, "locking logs out")
+	admin, err = o.GetAccount(config.AdminEmail)
+	if !assert.NoError(t, err) || !assert.NotNil(t, admin) {
+		return
+	}
+	assert.True(t, admin.Locked)
+	assert.Equal(t, database.LockedForever, admin.LockedUntil)
+	assert.Error(t, o.ValidPassword(*admin), "locked")
+	assert.NoError(t, o.UnlockAccount(*admin))
+	admin, err = o.GetAccount(config.AdminEmail)
+	if assert.NoError(t, err) && assert.NotNil(t, admin) {
+		assert.False(t, admin.Locked)
+	}
+	assert.Error(t, o.LockAccount(types.Account{Email: "nobody@test.com"}))
+}
+
 func TestSetupWithoutAdmin(t *testing.T) {
 	t.Log("An empty database needs the ADMIN_* settings to make the first admin.")
 	empty := &SQLite{}
