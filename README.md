@@ -91,7 +91,7 @@ Settings come from environment variables.
 | `VERSION` | | `production` for production. Anything else runs in development mode, which logs request and response bodies (with secrets hidden). |
 | `AUTOTLS` | | `enabled` to serve HTTPS with a Let's Encrypt certificate. |
 | `DOMAIN` | With `AUTOTLS` | The domain the certificate is for. |
-| `ADMIN_EMAIL`, `ADMIN_NAME`, `ADMIN_PASS` | First run | Used to create the first admin account when there are no accounts. |
+| `ADMIN_EMAIL`, `ADMIN_NAME`, `ADMIN_PASS` | First run | Used to create the first admin account when there are no accounts. Not needed with `-import`, which brings over the admins from results and remote. |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM`, `ALERT_EMAIL` | | Email for alerts when an account is locked again and again, the same as remote. Without `SMTP_HOST`, alerts are only logged. |
 | `BAN_ALLOWLIST` | | IPs or CIDRs, separated by commas, that are never banned for probing. |
 | `IMPORT_RESULTS_DB`, `IMPORT_REMOTE_DB` | `-import` | Postgres connection strings for the results and remote databases. |

@@ -186,3 +186,28 @@ func TestLockingEndsSessions(t *testing.T) {
 	assert.NoError(t, o.UnlockAccount(*admin))
 	assert.NoError(t, o.ValidPassword(*admin))
 }
+
+func TestSetupWithoutAdmin(t *testing.T) {
+	t.Log("An empty database needs the ADMIN_* settings to make the first admin.")
+	empty := &SQLite{}
+	err := empty.Setup(&util.Config{
+		DBName:   filepath.Join(t.TempDir(), "no_admin.sqlite"),
+		DBDriver: "sqlite",
+	})
+	assert.Error(t, err)
+	empty.Close()
+
+	t.Log("An import brings its own admins, so it doesn't.")
+	importing := &SQLite{}
+	err = importing.Setup(&util.Config{
+		DBName:    filepath.Join(t.TempDir(), "importing.sqlite"),
+		DBDriver:  "sqlite",
+		Importing: true,
+	})
+	if assert.NoError(t, err) {
+		accounts, err := importing.GetAccounts()
+		assert.NoError(t, err)
+		assert.Empty(t, accounts)
+	}
+	importing.Close()
+}

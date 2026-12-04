@@ -126,7 +126,8 @@ func (p *Postgres) Setup(config *util.Config) error {
 	if err != nil {
 		return fmt.Errorf("error checking for account: %v", err)
 	}
-	if len(accounts) < 1 {
+	// An import brings its own admins, so there's no need for one from ADMIN_* first.
+	if len(accounts) < 1 && !config.Importing {
 		log.Info("Creating admin user.")
 		if config.AdminName == "" || config.AdminEmail == "" || config.AdminPass == "" {
 			return errors.New("admin account doesn't exist and proper credentions have not been supplied")

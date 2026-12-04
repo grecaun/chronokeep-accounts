@@ -182,4 +182,7 @@ type Config struct {
 	BanAllowlist    []string
 	ImportResultsDB string
 	ImportRemoteDB  string
+	// Importing is set when running with -import. The first admin isn't made then, since the
+	// import brings over the admins from results and remote.
+	Importing       bool
 }

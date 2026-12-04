@@ -63,6 +63,8 @@ func main() {
 		log.Fatal("Failed to get configuration. ", err)
 	}
 
+	config.Importing = *runImport
+
 	log.Info("Calling handler setup.")
 	// Handlers has a setup function which sets up the database for use.
 	err = handlers.Setup(config)
