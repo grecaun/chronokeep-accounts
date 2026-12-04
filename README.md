@@ -108,6 +108,7 @@ go build
 
 The database's tables are created on first run.
 
+`deploy/accounts.chronokeep.com.nginx.conf` is the nginx site.
 Behind nginx, every request reaches the API from the loopback address, so nginx has to pass the
 client's address on for the login rate limit and probe bans to tell clients apart:
 
@@ -118,6 +119,24 @@ proxy_set_header X-Forwarded-For $remote_addr;
 Use `$remote_addr`, not `$proxy_add_x_forwarded_for`, so clients can't add addresses of their own.
 The API only reads `X-Forwarded-For` from loopback connections and ignores it from anywhere else.
 The internal API shouldn't be proxied at all.
+
+## Deployment
+
+On the server the program lives in `/chronokeep/accounts/` and runs as the `chronokeep-accounts`
+systemd service (`deploy/chronokeep-accounts.service`), started by a `run.sh` there that sets the
+settings above and writes its logs to `/chronokeep/accounts/logs/` (`deploy/run.example.sh` is one
+with placeholders for its secrets). Pushing a tag builds a GitHub release with the program and
+`version.txt`, and `update.sh` (from `deploy/`, like `zip-logs.sh`) installs the latest release
+there and restarts the service.
+
+To install it the first time, make `/chronokeep/accounts/logs/`, put `deploy/update.sh` in
+`/chronokeep/accounts/` and run it, which installs the latest release. Then write `run.sh`, copy the
+service file to `/etc/systemd/system/` and enable it. Run the import below before starting it the
+first time: with no accounts it only starts when `ADMIN_*` is set.
+
+Root's crontab can then run `update.sh` every hour and restart the service at 00:01 each day, so each
+day's log is its own file, and run `zip-logs.sh` at 04:00 on the 1st
+to archive the previous month's logs, the same as results and remote.
 
 ## Moving accounts over from results and remote
 
