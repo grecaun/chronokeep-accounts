@@ -69,7 +69,8 @@ func checkLogin(request types.LoginRequest) (*types.Account, int, error) {
 	}
 	defer lockLogins(account.Identifier)()
 	// Read it again now that no other login for this account is running, in case one just locked it.
-	account, err = database.GetAccount(request.Email)
+	// Read it by id, since its email could be a new account's by now if it was just deleted.
+	account, err = database.GetAccountByID(account.Identifier)
 	if err != nil {
 		return nil, http.StatusInternalServerError, err
 	}

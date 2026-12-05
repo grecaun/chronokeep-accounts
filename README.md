@@ -96,9 +96,9 @@ Settings come from environment variables.
 
 | Variable | Required | Description |
 |---|---|---|
-| `DB_CONNECTOR` | | `postgres` (default) or `sqlite`. |
+| `DB_CONNECTOR` | | `postgres` (default), `mysql` (MySQL or MariaDB) or `sqlite`. |
 | `DB_NAME` | Yes | Database name, or the file for SQLite. |
-| `DB_HOST`, `DB_PORT`, `DB_USER` | Postgres | Database server and user. |
+| `DB_HOST`, `DB_PORT`, `DB_USER` | Postgres, MySQL | Database server and user. |
 | `DB_PASSWORD` | | Database password. |
 | `PORT` | | Port for the public API. Defaults to `8113`. |
 | `INTERNAL_HOST` | | Address for the internal API. Defaults to `127.0.0.1`. |
@@ -169,3 +169,13 @@ This copies every account that hasn't been deleted from both databases, matching
 access to each API with the type it had there, and an admin on either API becomes an admin here.
 Running it again brings the accounts back in line with results and remote, so a password changed
 here since would be put back. Sessions aren't copied, so everyone logs in again.
+
+## Testing
+
+```sh
+go test ./...
+```
+
+The Postgres and MySQL tests need databases named `accounts_test` on `database.lan` (MariaDB for
+MySQL), with user and password `accounts_test`. The SQLite tests and the rest use temporary files.
+Every Postgres and MySQL test fails if a connection is left checked out of the pool.

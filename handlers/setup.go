@@ -21,6 +21,7 @@ package handlers
 import (
 	"chronokeep/accounts/auth"
 	db "chronokeep/accounts/database"
+	"chronokeep/accounts/database/mysql"
 	"chronokeep/accounts/database/postgres"
 	"chronokeep/accounts/database/sqlite"
 	"chronokeep/accounts/importer"
@@ -53,6 +54,10 @@ func Setup(inCfg *util.Config) error {
 	case "postgres":
 		log.Info("Database set to Postgresql")
 		database = &postgres.Postgres{}
+		return database.Setup(config)
+	case "mysql":
+		log.Info("Database set to MySQL")
+		database = &mysql.MySQL{}
 		return database.Setup(config)
 	case "sqlite":
 		log.Info("Database set to SQLite")
