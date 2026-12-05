@@ -15,8 +15,23 @@ don't each need their own.
    `POST /account/refresh`.
 
 Each login is its own session, so an account can be logged in on more than one device. Logging out,
-an account being locked, an admin changing its password, or the account being deleted ends sessions
-straight away, because every check goes through `/verify`.
+an admin locking the account, an admin changing its password, or the account being deleted ends
+sessions straight away, because every check goes through `/verify`.
+
+Too many wrong passwords lock an account for a while, but that only stops new logins: the account's
+sessions keep working and refreshing, so someone guessing a password can't log its owner out.
+
+### Emails
+
+Emails are compared ignoring case, so `Jane@example.com` and `jane@example.com` are the same account,
+and only one account that hasn't been deleted can have an email. A deleted account's email can be
+used for a new account.
+
+### The first account and the last admin
+
+The first account (the one with the lowest id) can't be locked, deleted or demoted by anyone, and only
+it can change its own email and password. The last admin who can log in can't be locked, deleted or
+demoted either, so there's always an admin left.
 
 ### Account types
 
@@ -46,16 +61,16 @@ minutes to reach that API.
 | Route | Who | Description |
 |---|---|---|
 | `POST /account/login` | Anyone | `{email, password}`, returns `{access_token, refresh_token}`. Rate limited. |
-| `POST /account/refresh` | Anyone | `{refresh_token}`, returns new tokens. Each refresh token works once. Rate limited. |
+| `POST /account/refresh` | Anyone | `{refresh_token}`, returns new tokens. Each refresh token works once, even when two refreshes with it arrive together. Rate limited. |
 | `POST /account/logout` | Logged in | Ends this session only. |
 | `POST /account` | Logged in | `{email}` (admins only for other accounts), or `{}` for your own account. |
 | `GET /account/all` | Admin | Every account. |
-| `POST /account/add` | Admin | `{account: {name, email, type, access}, password}`. |
+| `POST /account/add` | Admin | `{account: {name, email, type, access}, password}`. 409 if the email is taken. |
 | `PUT /account/update` | Admin or owner | `{account: {name, email, type}}`. Only admins can change the type. |
 | `PUT /account/access` | Admin | `{email, service, type}`. An empty `type` takes access to that API away. |
 | `PUT /account/password` | Admin or owner | `{old_password, new_password}` for your own account; admins send `{email, new_password}`. Ends the account's other sessions. |
-| `PUT /account/email` | Admin | `{old_email, new_email}`. Ends the account's sessions. |
-| `POST /account/lock` | Admin | `{email}`. Locks the account until an admin unlocks it, and ends its sessions. The first account can't be locked. |
+| `PUT /account/email` | Admin | `{old_email, new_email}`. Ends the account's sessions. 409 if another account has the new email. |
+| `POST /account/lock` | Admin | `{email}`. Locks the account until an admin unlocks it, and ends its sessions. |
 | `POST /account/unlock` | Admin | `{email}`. Ends a lock from wrong passwords or from an admin. |
 | `DELETE /account/delete` | Admin or owner | `{email}`. |
 | `/health` | Anyone | |
@@ -106,7 +121,8 @@ go build
 ./accounts
 ```
 
-The database's tables are created on first run.
+The database's tables are created on first run and upgraded automatically when a new version needs
+it.
 
 `deploy/accounts.chronokeep.com.nginx.conf` is the nginx site.
 Behind nginx, every request reaches the API from the loopback address, so nginx has to pass the
@@ -119,6 +135,10 @@ proxy_set_header X-Forwarded-For $remote_addr;
 Use `$remote_addr`, not `$proxy_add_x_forwarded_for`, so clients can't add addresses of their own.
 The API only reads `X-Forwarded-For` from loopback connections and ignores it from anywhere else.
 The internal API shouldn't be proxied at all.
+
+The API serves plain HTTP on `PORT` (8113 on the server), so the firewall has to keep that port
+closed, leaving nginx as the only way in. Otherwise passwords and tokens could be sent to it
+unencrypted.
 
 ## Deployment
 

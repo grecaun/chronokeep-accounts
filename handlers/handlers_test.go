@@ -161,14 +161,16 @@ func TestLoginFailures(t *testing.T) {
 	assert.Equal(t, wrong.Body.String(), unknown.Body.String(), "same answer either way")
 }
 
-func TestLockingEndsTokens(t *testing.T) {
+func TestWrongPasswordLockKeepsSessions(t *testing.T) {
 	h := setupTests(t)
 	tokens := login(t, h, userEmail, "password")
 	for i := 0; i < 5; i++ {
 		assert.Equal(t, http.StatusUnauthorized, call(t, h.Login, types.LoginRequest{Email: userEmail, Password: "wrong password"}, "").Code)
 	}
-	assert.Equal(t, http.StatusUnauthorized, verify(t, h, tokens.Token, "results").Code)
 	assert.Equal(t, http.StatusUnauthorized, call(t, h.Login, types.LoginRequest{Email: userEmail, Password: "password"}, "").Code, "locked")
+	t.Log("Someone guessing the password can't log the owner out.")
+	assert.Equal(t, http.StatusOK, verify(t, h, tokens.Token, "results").Code)
+	assert.Equal(t, http.StatusOK, call(t, h.Refresh, types.RefreshTokenRequest{RefreshToken: tokens.Refresh}, "").Code)
 
 	t.Log("Unlocking.")
 	admin := login(t, h, adminEmail, "password")
@@ -198,6 +200,67 @@ func TestAdminLock(t *testing.T) {
 
 	assert.Equal(t, http.StatusOK, call(t, h.Unlock, types.DeleteAccountRequest{Email: userEmail}, admin.Token).Code)
 	login(t, h, userEmail, "password")
+}
+
+func TestFirstAccountAndLastAdminAreProtected(t *testing.T) {
+	h := setupTests(t)
+	first := login(t, h, adminEmail, "password")
+	_, err := database.AddAccount(types.Account{Name: "Second", Email: "second@test.com", Type: "admin", Password: testHash})
+	if !assert.NoError(t, err) {
+		return
+	}
+	second := login(t, h, "second@test.com", "password")
+
+	t.Log("Another admin can't take the first account away.")
+	assert.Equal(t, http.StatusForbidden, call(t, h.DeleteAccount, types.DeleteAccountRequest{Email: adminEmail}, second.Token).Code)
+	assert.Equal(t, http.StatusForbidden, call(t, h.UpdateAccount, types.UpdateAccountRequest{Account: types.Account{Name: "Admin", Email: adminEmail, Type: "user"}}, second.Token).Code)
+	assert.Equal(t, http.StatusForbidden, call(t, h.ChangePassword, types.ChangePasswordRequest{Email: adminEmail, NewPassword: "taken over"}, second.Token).Code)
+	assert.Equal(t, http.StatusForbidden, call(t, h.ChangeEmail, types.ChangeEmailRequest{OldEmail: adminEmail, NewEmail: "mine@test.com"}, second.Token).Code)
+	login(t, h, adminEmail, "password")
+
+	t.Log("The first account can still change its own email.")
+	assert.Equal(t, http.StatusOK, call(t, h.ChangeEmail, types.ChangeEmailRequest{OldEmail: adminEmail, NewEmail: "first@test.com"}, first.Token).Code)
+	assert.Equal(t, http.StatusOK, call(t, h.ChangeEmail, types.ChangeEmailRequest{OldEmail: "first@test.com", NewEmail: adminEmail}, login(t, h, "first@test.com", "password").Token).Code)
+
+	t.Log("The last admin who can log in can't be locked, demoted or deleted.")
+	first = login(t, h, adminEmail, "password")
+	assert.Equal(t, http.StatusOK, call(t, h.Lock, types.DeleteAccountRequest{Email: "second@test.com"}, first.Token).Code)
+	firstAccount, err := database.GetAccount(adminEmail)
+	if assert.NoError(t, err) && assert.NotNil(t, firstAccount) {
+		last, err := isLastAdmin(*firstAccount)
+		assert.NoError(t, err)
+		assert.True(t, last)
+	}
+	assert.Equal(t, http.StatusOK, call(t, h.Unlock, types.DeleteAccountRequest{Email: "second@test.com"}, first.Token).Code)
+	if assert.NoError(t, err) && assert.NotNil(t, firstAccount) {
+		last, err := isLastAdmin(*firstAccount)
+		assert.NoError(t, err)
+		assert.False(t, last)
+	}
+
+	t.Log("Other admins can still be demoted and deleted.")
+	assert.Equal(t, http.StatusOK, call(t, h.UpdateAccount, types.UpdateAccountRequest{Account: types.Account{Name: "Second", Email: "second@test.com", Type: "user"}}, first.Token).Code)
+	assert.Equal(t, http.StatusOK, call(t, h.DeleteAccount, types.DeleteAccountRequest{Email: "second@test.com"}, first.Token).Code)
+}
+
+func TestEmailsAreOneAccountWhateverTheCase(t *testing.T) {
+	h := setupTests(t)
+	admin := login(t, h, adminEmail, "password")
+	user := login(t, h, userEmail, "password")
+
+	t.Log("An email that's taken in any case can't be added or moved to.")
+	taken := types.AddAccountRequest{Account: types.Account{Name: "Copy", Email: strings.ToUpper(userEmail), Type: "user"}, Password: "password"}
+	assert.Equal(t, http.StatusConflict, call(t, h.AddAccount, taken, admin.Token).Code)
+	assert.Equal(t, http.StatusOK, call(t, h.AddAccount, types.AddAccountRequest{Account: types.Account{Name: "Other", Email: "other@test.com", Type: "user"}, Password: "password"}, admin.Token).Code)
+	assert.Equal(t, http.StatusConflict, call(t, h.ChangeEmail, types.ChangeEmailRequest{OldEmail: "other@test.com", NewEmail: strings.ToUpper(userEmail)}, admin.Token).Code)
+
+	t.Log("The owner is the owner whatever case they send.")
+	own := strings.ToUpper(userEmail)
+	assert.Equal(t, http.StatusOK, call(t, h.GetAccount, types.GetAccountRequest{Email: &own}, user.Token).Code)
+
+	t.Log("A deleted account's email can be used again.")
+	assert.Equal(t, http.StatusOK, call(t, h.DeleteAccount, types.DeleteAccountRequest{Email: "other@test.com"}, admin.Token).Code)
+	assert.Equal(t, http.StatusOK, call(t, h.AddAccount, types.AddAccountRequest{Account: types.Account{Name: "Other", Email: "other@test.com", Type: "user"}, Password: "password"}, admin.Token).Code)
 }
 
 func TestAdminOnly(t *testing.T) {

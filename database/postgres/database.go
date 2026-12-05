@@ -223,9 +223,14 @@ func (p *Postgres) createTables() error {
 				"account_created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP, " +
 				"account_updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP, " +
 				"account_deleted BOOL DEFAULT FALSE, " +
-				"UNIQUE(account_email), " +
 				"PRIMARY KEY (account_id)" +
 				");",
+		},
+		// ACCOUNT EMAIL INDEX - an email can only be on one account that hasn't been deleted, whatever
+		// its case, so a deleted account's email can be used again
+		{
+			name:  "AccountEmailIndex",
+			query: accountEmailIndex,
 		},
 		// ACCESS TABLE - the account type for each API an account can use
 		{
@@ -316,8 +321,14 @@ func (p *Postgres) checkVersion() int {
 	return v
 }
 
-// updateTables moves the tables from one version to another. There's only been one version so far,
-// so for now it only stores the new version.
+// accountEmailIndex keeps an email to one account that hasn't been deleted, ignoring case.
+const accountEmailIndex = "CREATE UNIQUE INDEX IF NOT EXISTS account_email_live ON account (LOWER(account_email)) " +
+	"WHERE account_deleted=FALSE;"
+
+// updateTables moves the tables from one version to another.
+//
+// Version 2 lets a deleted account's email be used again, and stops two accounts having emails that
+// only differ by case.
 func (p *Postgres) updateTables(oldVersion, newVersion int) error {
 	if p.db == nil {
 		return fmt.Errorf("database not set up")
@@ -327,6 +338,18 @@ func (p *Postgres) updateTables(oldVersion, newVersion int) error {
 	tx, err := p.db.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("unable to start transaction: %v", err)
+	}
+	if oldVersion < 2 {
+		_, err = tx.Exec(ctx, "ALTER TABLE account DROP CONSTRAINT IF EXISTS account_account_email_key;")
+		if err != nil {
+			tx.Rollback(ctx)
+			return fmt.Errorf("error dropping account email constraint: %v", err)
+		}
+		_, err = tx.Exec(ctx, accountEmailIndex)
+		if err != nil {
+			tx.Rollback(ctx)
+			return fmt.Errorf("error adding account email index: %v", err)
+		}
 	}
 	_, err = tx.Exec(
 		ctx,

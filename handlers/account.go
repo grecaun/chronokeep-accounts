@@ -20,9 +20,11 @@ package handlers
 
 import (
 	"chronokeep/accounts/auth"
+	db "chronokeep/accounts/database"
 	"chronokeep/accounts/types"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/labstack/echo/v5"
@@ -41,7 +43,7 @@ func (h Handler) GetAccount(c *echo.Context) error {
 		return getAPIError(c, http.StatusUnauthorized, "Unauthorized Token", err)
 	}
 	// only allow admins to look at accounts not their own
-	if "admin" != account.Type && request.Email != nil && account.Email != *request.Email {
+	if "admin" != account.Type && request.Email != nil && !strings.EqualFold(account.Email, *request.Email) {
 		return getAPIError(c, http.StatusUnauthorized, "Unauthorized", nil)
 	}
 	if request.Email != nil {
@@ -98,6 +100,13 @@ func (h Handler) AddAccount(c *echo.Context) error {
 	if err != nil {
 		return getAPIError(c, http.StatusInternalServerError, "Server Error", err)
 	}
+	existing, err := database.GetAccount(request.Account.Email)
+	if err != nil {
+		return getAPIError(c, http.StatusInternalServerError, "Database Error", err)
+	}
+	if existing != nil {
+		return getAPIError(c, http.StatusConflict, "Account Already Exists", nil)
+	}
 	request.Account.Password = password
 	account, err = database.AddAccount(request.Account)
 	if err != nil {
@@ -121,7 +130,7 @@ func (h Handler) UpdateAccount(c *echo.Context) error {
 		return getAPIError(c, http.StatusBadRequest, "Invalid Account Information", err)
 	}
 	// Only admins and the owner of an account can update it.
-	if "admin" != account.Type && account.Email != request.Account.Email {
+	if "admin" != account.Type && !strings.EqualFold(account.Email, request.Account.Email) {
 		return getAPIError(c, http.StatusUnauthorized, "Unauthorized", nil)
 	}
 	acc, err := database.GetAccount(request.Account.Email)
@@ -134,6 +143,11 @@ func (h Handler) UpdateAccount(c *echo.Context) error {
 	// Only admins can change an account's type.
 	if "admin" != account.Type {
 		request.Account.Type = acc.Type
+	}
+	if "admin" == acc.Type && "admin" != request.Account.Type {
+		if status, message, err := protectedChange(*acc, "Demoted"); status != 0 {
+			return getAPIError(c, status, message, err)
+		}
 	}
 	err = database.UpdateAccount(request.Account)
 	if err != nil {
@@ -206,7 +220,7 @@ func (h Handler) DeleteAccount(c *echo.Context) error {
 		return getAPIError(c, http.StatusBadRequest, "Bad Request", err)
 	}
 	// Only admins and the owner of an account can delete it.
-	if "admin" != account.Type && account.Email != request.Email {
+	if "admin" != account.Type && !strings.EqualFold(account.Email, request.Email) {
 		return getAPIError(c, http.StatusUnauthorized, "Unauthorized", nil)
 	}
 	account, err = database.GetAccount(request.Email)
@@ -215,6 +229,9 @@ func (h Handler) DeleteAccount(c *echo.Context) error {
 	}
 	if account == nil {
 		return getAPIError(c, http.StatusNotFound, "Account Not Found", nil)
+	}
+	if status, message, err := protectedChange(*account, "Deleted"); status != 0 {
+		return getAPIError(c, status, message, err)
 	}
 	err = database.DeleteAccount(account.Identifier)
 	if err != nil {
@@ -243,7 +260,7 @@ func (h Handler) ChangePassword(c *echo.Context) error {
 		return getAPIError(c, http.StatusInternalServerError, "Server Error", err)
 	}
 	// If the user is changing their own password they need to know their old password.
-	if request.Email == "" || account.Email == request.Email {
+	if request.Email == "" || strings.EqualFold(account.Email, request.Email) {
 		// Verify they knew their old password.
 		err = auth.VerifyPassword(account.Password, request.OldPassword)
 		if err != nil {
@@ -268,7 +285,14 @@ func (h Handler) ChangePassword(c *echo.Context) error {
 		if account == nil {
 			return getAPIError(c, http.StatusNotFound, "Unknown Email", nil)
 		}
-		err = database.ChangePassword(request.Email, hashedPassword)
+		first, err := isFirstAccount(account.Identifier)
+		if err != nil {
+			return getAPIError(c, http.StatusInternalServerError, "Server Error", err)
+		}
+		if first {
+			return getAPIError(c, http.StatusForbidden, "Only The First Account Can Change Its Password", nil)
+		}
+		err = database.ChangePassword(account.Email, hashedPassword)
 		if err != nil {
 			return getAPIError(c, http.StatusInternalServerError, "Server Error", err)
 		}
@@ -299,12 +323,28 @@ func (h Handler) ChangeEmail(c *echo.Context) error {
 	if "admin" != account.Type {
 		return getAPIError(c, http.StatusUnauthorized, "Unauthorized", errors.New("not admin"))
 	}
+	requester := account
 	account, err = database.GetAccount(request.OldEmail)
 	if err != nil {
 		return getAPIError(c, http.StatusInternalServerError, "Error Retrieving Account", err)
 	}
 	if account == nil {
 		return getAPIError(c, http.StatusNotFound, "Account Not Found", nil)
+	}
+	first, err := isFirstAccount(account.Identifier)
+	if err != nil {
+		return getAPIError(c, http.StatusInternalServerError, "Server Error", err)
+	}
+	if first && requester.Identifier != account.Identifier {
+		return getAPIError(c, http.StatusForbidden, "Only The First Account Can Change Its Email", nil)
+	}
+	// The new email can't be another account's, but an account can change the case of its own.
+	taken, err := database.GetAccount(request.NewEmail)
+	if err != nil {
+		return getAPIError(c, http.StatusInternalServerError, "Error Retrieving Account", err)
+	}
+	if taken != nil && taken.Identifier != account.Identifier {
+		return getAPIError(c, http.StatusConflict, "Email Already In Use", nil)
 	}
 	err = database.ChangeEmail(request.OldEmail, request.NewEmail)
 	if err != nil {
@@ -380,7 +420,8 @@ func (h Handler) Refresh(c *echo.Context) error {
 	if account == nil {
 		return getAPIError(c, http.StatusUnauthorized, "Unauthorized", errors.New("account not found"))
 	}
-	if account.Locked {
+	// A lock from wrong passwords doesn't end the sessions already logged in, only an admin's does.
+	if account.LockedByAdmin() {
 		err = database.DeleteAccountSessions(account.Identifier, "")
 		if err != nil {
 			return getAPIError(c, http.StatusInternalServerError, "Database Error", err)
@@ -396,9 +437,14 @@ func (h Handler) Refresh(c *echo.Context) error {
 	if err != nil {
 		return getAPIError(c, http.StatusInternalServerError, "Token Generation Error", err)
 	}
+	oldHash := session.RefreshHash
 	session.RefreshHash = auth.HashRefreshToken(refresh)
 	session.ExpiresAt = now.Add(auth.RefreshWindow).Unix()
-	err = database.UpdateSession(*session)
+	err = database.UpdateSession(*session, oldHash)
+	// Another refresh with the same token, or a logout, got there first.
+	if errors.Is(err, db.ErrSessionChanged) {
+		return getAPIError(c, http.StatusUnauthorized, "Unauthorized", err)
+	}
 	if err != nil {
 		return getAPIError(c, http.StatusInternalServerError, "Database Error", err)
 	}
@@ -408,8 +454,8 @@ func (h Handler) Refresh(c *echo.Context) error {
 	})
 }
 
-// Lock locks an account until an admin unlocks it. The first account, the one made when the
-// accounts API was set up, can't be locked, so there's always an admin who can unlock the others.
+// Lock locks an account until an admin unlocks it. The first account and the last admin can't be
+// locked, so there's always an admin who can unlock the others.
 func (h Handler) Lock(c *echo.Context) error {
 	var request types.DeleteAccountRequest
 	if err := c.Bind(&request); err != nil {
@@ -434,13 +480,8 @@ func (h Handler) Lock(c *echo.Context) error {
 	if toLock == nil {
 		return getAPIError(c, http.StatusNotFound, "Account Not Found", nil)
 	}
-	accounts, err := database.GetAccounts()
-	if err != nil {
-		return getAPIError(c, http.StatusInternalServerError, "Database Error", err)
-	}
-	// accounts are ordered by id, so the first one is the oldest
-	if 0 < len(accounts) && accounts[0].Identifier == toLock.Identifier {
-		return getAPIError(c, http.StatusForbidden, "First Account Cannot Be Locked", nil)
+	if status, message, err := protectedChange(*toLock, "Locked"); status != 0 {
+		return getAPIError(c, status, message, err)
 	}
 	err = database.LockAccount(*toLock)
 	if err != nil {
@@ -478,4 +519,55 @@ func (h Handler) Unlock(c *echo.Context) error {
 		return getAPIError(c, http.StatusInternalServerError, "Server Error", err)
 	}
 	return c.NoContent(http.StatusOK)
+}
+
+// isFirstAccount is true for the first account, the one made when the accounts API was set up. Only
+// it can change its own password or email, and nobody can delete, demote or lock it, so there's
+// always an admin who can fix the others.
+func isFirstAccount(id int64) (bool, error) {
+	accounts, err := database.GetAccounts()
+	if err != nil {
+		return false, err
+	}
+	// accounts are ordered by id, so the first one is the oldest
+	return 0 < len(accounts) && accounts[0].Identifier == id, nil
+}
+
+// isLastAdmin is true when the account is an admin and no other admin can still log in, so taking
+// it away would leave nobody to manage the accounts.
+func isLastAdmin(account types.Account) (bool, error) {
+	if "admin" != account.Type {
+		return false, nil
+	}
+	accounts, err := database.GetAccounts()
+	if err != nil {
+		return false, err
+	}
+	for _, other := range accounts {
+		if other.Identifier != account.Identifier && "admin" == other.Type && !other.LockedByAdmin() {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// protectedChange checks a change that would take an account away from managing the others:
+// deleting, demoting or locking it. The first account and the last admin can't be. It returns the
+// status and message to refuse it with, or 0 if it's allowed.
+func protectedChange(account types.Account, what string) (int, string, error) {
+	first, err := isFirstAccount(account.Identifier)
+	if err != nil {
+		return http.StatusInternalServerError, "Database Error", err
+	}
+	if first {
+		return http.StatusForbidden, "First Account Cannot Be " + what, nil
+	}
+	last, err := isLastAdmin(account)
+	if err != nil {
+		return http.StatusInternalServerError, "Database Error", err
+	}
+	if last {
+		return http.StatusForbidden, "Last Admin Cannot Be " + what, nil
+	}
+	return 0, "", nil
 }

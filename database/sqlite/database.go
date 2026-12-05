@@ -205,9 +205,14 @@ func (s *SQLite) createTables() error {
 				"account_lockouts INT NOT NULL DEFAULT 0, " +
 				"account_created_at DATETIME DEFAULT CURRENT_TIMESTAMP, " +
 				"account_updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, " +
-				"account_deleted BOOL DEFAULT FALSE, " +
-				"UNIQUE(account_email)" +
+				"account_deleted BOOL DEFAULT FALSE" +
 				");",
+		},
+		// ACCOUNT EMAIL INDEX - an email can only be on one account that hasn't been deleted, whatever
+		// its case, so a deleted account's email can be used again
+		{
+			name:  "AccountEmailIndex",
+			query: accountEmailIndex,
 		},
 		// ACCESS TABLE - the account type for each API an account can use
 		{
@@ -281,8 +286,15 @@ func (s *SQLite) checkVersion() int {
 	return v
 }
 
-// updateTables moves the tables from one version to another. There's only been one version so far,
-// so for now it only stores the new version.
+// accountEmailIndex keeps an email to one account that hasn't been deleted, ignoring case.
+const accountEmailIndex = "CREATE UNIQUE INDEX IF NOT EXISTS account_email_live ON account (LOWER(account_email)) " +
+	"WHERE account_deleted=FALSE;"
+
+// updateTables moves the tables from one version to another.
+//
+// Version 2 lets a deleted account's email be used again, and stops two accounts having emails that
+// only differ by case. SQLite can't drop a table's UNIQUE constraint, so the account table is copied
+// to a new one without it.
 func (s *SQLite) updateTables(oldVersion, newVersion int) error {
 	if s.db == nil {
 		return fmt.Errorf("database not set up")
@@ -292,6 +304,50 @@ func (s *SQLite) updateTables(oldVersion, newVersion int) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("unable to start transaction: %v", err)
+	}
+	if oldVersion < 2 {
+		queries := []myQuery{
+			{
+				name: "NewAccountTable",
+				query: "CREATE TABLE account_new(" +
+					"account_id INTEGER PRIMARY KEY AUTOINCREMENT, " +
+					"account_name VARCHAR(100) NOT NULL, " +
+					"account_email VARCHAR(100) NOT NULL, " +
+					"account_password VARCHAR(300) NOT NULL, " +
+					"account_type VARCHAR(20) NOT NULL, " +
+					"account_wrong_pass INT NOT NULL DEFAULT 0, " +
+					"account_locked BOOL DEFAULT FALSE, " +
+					"account_locked_until INTEGER NOT NULL DEFAULT 0, " +
+					"account_lockouts INT NOT NULL DEFAULT 0, " +
+					"account_created_at DATETIME DEFAULT CURRENT_TIMESTAMP, " +
+					"account_updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, " +
+					"account_deleted BOOL DEFAULT FALSE" +
+					");",
+			},
+			{
+				name:  "CopyAccounts",
+				query: "INSERT INTO account_new SELECT * FROM account;",
+			},
+			{
+				name:  "DropOldAccountTable",
+				query: "DROP TABLE account;",
+			},
+			{
+				name:  "RenameAccountTable",
+				query: "ALTER TABLE account_new RENAME TO account;",
+			},
+			{
+				name:  "AccountEmailIndex",
+				query: accountEmailIndex,
+			},
+		}
+		for _, single := range queries {
+			_, err = tx.ExecContext(ctx, single.query)
+			if err != nil {
+				tx.Rollback()
+				return fmt.Errorf("error executing %s query: %v", single.name, err)
+			}
+		}
 	}
 	_, err = tx.ExecContext(
 		ctx,

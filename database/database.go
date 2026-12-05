@@ -19,6 +19,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 package database
 
 import (
+	"errors"
 	"time"
 
 	"chronokeep/accounts/types"
@@ -29,9 +30,13 @@ const (
 	MaxOpenConnections    = 20
 	MaxIdleConnections    = 20
 	MaxConnectionLifetime = time.Minute * 5
-	CurrentVersion        = 1
+	CurrentVersion        = 2
 	MaxLoginAttempts      = 4
 )
+
+// ErrSessionChanged is returned by UpdateSession when the session no longer has the refresh token
+// it was read with, because another refresh, a logout or a lock got there first.
+var ErrSessionChanged = errors.New("session changed")
 
 type Database interface {
 	// Database Base Functions
@@ -56,7 +61,7 @@ type Database interface {
 	AddSession(session types.Session) error
 	GetSession(id string) (*types.Session, error)
 	GetSessionByRefresh(refreshHash string) (*types.Session, error)
-	UpdateSession(session types.Session) error
+	UpdateSession(session types.Session, oldRefreshHash string) error
 	DeleteSession(id string) error
 	DeleteAccountSessions(account int64, keep string) error
 	DeleteExpiredSessions() error

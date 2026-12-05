@@ -19,7 +19,6 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 package database
 
 import (
-	"math"
 	"time"
 
 	"chronokeep/accounts/types"
@@ -32,7 +31,7 @@ const (
 	MaxLockout   = time.Hour * 24
 	// LockedForever is the LockedUntil of an account an admin locked. It stays locked until an admin
 	// unlocks it.
-	LockedForever int64 = math.MaxInt64
+	LockedForever = types.LockedForever
 )
 
 // LockoutLength is how long an account is locked for the given lock in a row (1 for the first).

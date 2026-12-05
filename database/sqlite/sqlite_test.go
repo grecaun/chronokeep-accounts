@@ -141,11 +141,13 @@ func TestSessions(t *testing.T) {
 	}
 
 	session.RefreshHash = "hash-three"
-	assert.NoError(t, o.UpdateSession(*session))
+	assert.NoError(t, o.UpdateSession(*session, "hash-two"))
+	session.RefreshHash = "hash-four"
+	assert.ErrorIs(t, o.UpdateSession(*session, "hash-two"), database.ErrSessionChanged, "a used refresh token can't be used again")
 	session, err = o.GetSessionByRefresh("hash-two")
 	assert.NoError(t, err)
 	assert.Nil(t, session, "old refresh hash no longer works")
-	assert.Error(t, o.UpdateSession(types.Session{Identifier: "missing", RefreshHash: "x", ExpiresAt: future}))
+	assert.ErrorIs(t, o.UpdateSession(types.Session{Identifier: "missing", RefreshHash: "x", ExpiresAt: future}, "y"), database.ErrSessionChanged)
 
 	assert.NoError(t, o.DeleteExpiredSessions())
 	assert.NoError(t, o.DeleteAccountSessions(admin.Identifier, "one"))
@@ -161,7 +163,7 @@ func TestSessions(t *testing.T) {
 	assert.Nil(t, session)
 }
 
-func TestLockingEndsSessions(t *testing.T) {
+func TestWrongPasswordLockKeepsSessions(t *testing.T) {
 	o, config := setupTest(t)
 	admin, err := o.GetAccount(config.AdminEmail)
 	if !assert.NoError(t, err) || !assert.NotNil(t, admin) {
@@ -181,7 +183,7 @@ func TestLockingEndsSessions(t *testing.T) {
 	}
 	session, err = o.GetSession("one")
 	assert.NoError(t, err)
-	assert.Nil(t, session, "locking logs out")
+	assert.NotNil(t, session, "a lock from wrong passwords doesn't log anyone out")
 	assert.Error(t, o.ValidPassword(*admin), "locked")
 	assert.NoError(t, o.UnlockAccount(*admin))
 	assert.NoError(t, o.ValidPassword(*admin))
@@ -236,4 +238,83 @@ func TestSetupWithoutAdmin(t *testing.T) {
 		assert.Empty(t, accounts)
 	}
 	importing.Close()
+}
+
+func TestEmailsIgnoreCaseAndCanBeUsedAgain(t *testing.T) {
+	o, _ := setupTest(t)
+	added, err := o.AddAccount(types.Account{Name: "Runner", Email: "Runner@test.com", Type: "user", Password: testHash})
+	if !assert.NoError(t, err) {
+		return
+	}
+	// Any case finds the account, and changes it.
+	found, err := o.GetAccount("runner@TEST.com")
+	if assert.NoError(t, err) && assert.NotNil(t, found) {
+		assert.Equal(t, added.Identifier, found.Identifier)
+	}
+	assert.NoError(t, o.ChangePassword("RUNNER@test.com", testHash))
+	// The same email in another case is the same email.
+	_, err = o.AddAccount(types.Account{Name: "Copy", Email: "runner@test.com", Type: "user", Password: testHash})
+	assert.Error(t, err)
+	// Once the account is deleted its email can be used again, and changes only reach the new one.
+	assert.NoError(t, o.DeleteAccount(added.Identifier))
+	again, err := o.AddAccount(types.Account{Name: "Again", Email: "runner@test.com", Type: "user", Password: testHash})
+	if !assert.NoError(t, err) {
+		return
+	}
+	assert.NotEqual(t, added.Identifier, again.Identifier)
+	assert.NoError(t, o.ChangePassword("runner@test.com", testHash))
+	assert.NoError(t, o.LockAccount(*again))
+	found, err = o.GetAccount("runner@test.com")
+	if assert.NoError(t, err) && assert.NotNil(t, found) {
+		assert.Equal(t, again.Identifier, found.Identifier)
+		assert.True(t, found.Locked)
+	}
+}
+
+func TestUpdateFromVersionOne(t *testing.T) {
+	o, config := setupTest(t)
+	// Put the account table back the way version 1 made it.
+	queries := []string{
+		"DROP INDEX account_email_live;",
+		"CREATE TABLE account_old AS SELECT * FROM account;",
+		"DROP TABLE account;",
+		"CREATE TABLE account(" +
+			"account_id INTEGER PRIMARY KEY AUTOINCREMENT, " +
+			"account_name VARCHAR(100) NOT NULL, " +
+			"account_email VARCHAR(100) NOT NULL, " +
+			"account_password VARCHAR(300) NOT NULL, " +
+			"account_type VARCHAR(20) NOT NULL, " +
+			"account_wrong_pass INT NOT NULL DEFAULT 0, " +
+			"account_locked BOOL DEFAULT FALSE, " +
+			"account_locked_until INTEGER NOT NULL DEFAULT 0, " +
+			"account_lockouts INT NOT NULL DEFAULT 0, " +
+			"account_created_at DATETIME DEFAULT CURRENT_TIMESTAMP, " +
+			"account_updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, " +
+			"account_deleted BOOL DEFAULT FALSE, " +
+			"UNIQUE(account_email)" +
+			");",
+		"INSERT INTO account SELECT * FROM account_old;",
+		"DROP TABLE account_old;",
+		"UPDATE settings SET value='1' WHERE name='version';",
+	}
+	for _, query := range queries {
+		_, err := o.db.Exec(query)
+		if !assert.NoError(t, err, query) {
+			return
+		}
+	}
+	added, err := o.AddAccount(types.Account{Name: "Runner", Email: "runner@test.com", Type: "user", Password: testHash})
+	if !assert.NoError(t, err) {
+		return
+	}
+	assert.NoError(t, o.DeleteAccount(added.Identifier))
+	_, err = o.AddAccount(types.Account{Name: "Again", Email: "runner@test.com", Type: "user", Password: testHash})
+	assert.Error(t, err, "version 1 doesn't let a deleted email be used again")
+	assert.NoError(t, o.Setup(config))
+	assert.Equal(t, database.CurrentVersion, o.checkVersion())
+	_, err = o.AddAccount(types.Account{Name: "Again", Email: "runner@test.com", Type: "user", Password: testHash})
+	assert.NoError(t, err)
+	accounts, err := o.GetAccounts()
+	assert.NoError(t, err)
+	assert.Len(t, accounts, 2)
 }

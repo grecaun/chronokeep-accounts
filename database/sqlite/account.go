@@ -62,7 +62,7 @@ func (s *SQLite) getAccountInternal(email *string, id *int64) (*types.Account, e
 	if email != nil {
 		res, err = db.QueryContext(
 			ctx,
-			"SELECT "+accountColumns+" FROM account WHERE account_deleted=FALSE AND account_email=?;",
+			"SELECT "+accountColumns+" FROM account WHERE account_deleted=FALSE AND LOWER(account_email)=LOWER(?);",
 			email,
 		)
 	} else if id != nil {
@@ -277,7 +277,7 @@ func (s *SQLite) UpdateAccount(account types.Account) error {
 	defer cancelfunc()
 	res, err := db.ExecContext(
 		ctx,
-		"UPDATE account SET account_name=?, account_type=?, account_updated_at=CURRENT_TIMESTAMP WHERE account_deleted=FALSE AND account_email=?",
+		"UPDATE account SET account_name=?, account_type=?, account_updated_at=CURRENT_TIMESTAMP WHERE account_deleted=FALSE AND LOWER(account_email)=LOWER(?)",
 		account.Name,
 		account.Type,
 		account.Email,
@@ -305,7 +305,7 @@ func (s *SQLite) ChangePassword(email, newPassword string) error {
 	defer cancelfunc()
 	res, err := db.ExecContext(
 		ctx,
-		"UPDATE account SET account_password=? WHERE account_email=?;",
+		"UPDATE account SET account_password=? WHERE account_deleted=FALSE AND LOWER(account_email)=LOWER(?);",
 		newPassword,
 		email,
 	)
@@ -332,7 +332,7 @@ func (s *SQLite) ChangeEmail(oldEmail, newEmail string) error {
 	defer cancelfunc()
 	res, err := db.ExecContext(
 		ctx,
-		"UPDATE account SET account_email=? WHERE account_email=?;",
+		"UPDATE account SET account_email=? WHERE account_deleted=FALSE AND LOWER(account_email)=LOWER(?);",
 		newEmail,
 		oldEmail,
 	)
@@ -349,8 +349,8 @@ func (s *SQLite) ChangeEmail(oldEmail, newEmail string) error {
 	return nil
 }
 
-// InvalidPassword Increments/locks an account due to an invalid password. Locking an account
-// also logs it out everywhere.
+// InvalidPassword Increments/locks an account due to an invalid password. The lock only stops new
+// logins: the account's sessions keep working, so guessing someone's password can't log them out.
 func (s *SQLite) InvalidPassword(account types.Account) error {
 	db, err := s.GetDB()
 	if err != nil {
@@ -371,7 +371,7 @@ func (s *SQLite) InvalidPassword(account types.Account) error {
 	res, err := db.ExecContext(
 		ctx,
 		"UPDATE account SET account_locked=?, account_wrong_pass=?, account_locked_until=?, "+
-			"account_lockouts=? WHERE account_email=?;",
+			"account_lockouts=? WHERE account_deleted=FALSE AND LOWER(account_email)=LOWER(?);",
 		pAcc.Locked,
 		pAcc.WrongPassAttempts,
 		pAcc.LockedUntil,
@@ -387,16 +387,6 @@ func (s *SQLite) InvalidPassword(account types.Account) error {
 	}
 	if rows != 1 {
 		return fmt.Errorf("error updating invalid password information, rows affected: %v", rows)
-	}
-	if pAcc.Locked {
-		_, err = db.ExecContext(
-			ctx,
-			"DELETE FROM session WHERE account_id=?;",
-			pAcc.Identifier,
-		)
-		if err != nil {
-			return fmt.Errorf("error deleting sessions for locked account: %v", err)
-		}
 	}
 	return nil
 }
@@ -422,7 +412,7 @@ func (s *SQLite) ValidPassword(account types.Account) error {
 	_, err = db.ExecContext(
 		ctx,
 		"UPDATE account SET account_wrong_pass=0, account_locked=FALSE, account_locked_until=0, "+
-			"account_lockouts=0 WHERE account_email=?;",
+			"account_lockouts=0 WHERE account_deleted=FALSE AND LOWER(account_email)=LOWER(?);",
 		account.Email,
 	)
 	if err != nil {
@@ -445,7 +435,7 @@ func (s *SQLite) UnlockAccount(account types.Account) error {
 	res, err := db.ExecContext(
 		ctx,
 		"UPDATE account SET account_wrong_pass=0, account_locked=FALSE, account_locked_until=0, "+
-			"account_lockouts=0 WHERE account_email=?;",
+			"account_lockouts=0 WHERE account_deleted=FALSE AND LOWER(account_email)=LOWER(?);",
 		account.Email,
 	)
 	if err != nil {
@@ -472,7 +462,7 @@ func (s *SQLite) LockAccount(account types.Account) error {
 	defer cancelfunc()
 	res, err := db.ExecContext(
 		ctx,
-		"UPDATE account SET account_locked=TRUE, account_locked_until=? WHERE account_email=?;",
+		"UPDATE account SET account_locked=TRUE, account_locked_until=? WHERE account_deleted=FALSE AND LOWER(account_email)=LOWER(?);",
 		database.LockedForever,
 		account.Email,
 	)

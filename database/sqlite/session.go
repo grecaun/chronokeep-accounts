@@ -19,6 +19,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 package sqlite
 
 import (
+	"chronokeep/accounts/database"
 	"chronokeep/accounts/types"
 	"context"
 	"fmt"
@@ -96,9 +97,11 @@ func (s *SQLite) GetSessionByRefresh(refreshHash string) (*types.Session, error)
 	)
 }
 
-// UpdateSession Stores a session's new refresh token and expiration. It fails if the session's
-// gone, such as when the account logged out at the same time.
-func (s *SQLite) UpdateSession(session types.Session) error {
+// UpdateSession Stores a session's new refresh token and expiration, if the session still has the
+// refresh token it was read with. Otherwise it returns database.ErrSessionChanged, so two
+// refreshes with the same token can't both get new tokens, and a session that logged out at the
+// same time stays logged out.
+func (s *SQLite) UpdateSession(session types.Session, oldRefreshHash string) error {
 	db, err := s.GetDB()
 	if err != nil {
 		return err
@@ -107,10 +110,11 @@ func (s *SQLite) UpdateSession(session types.Session) error {
 	defer cancelfunc()
 	res, err := db.ExecContext(
 		ctx,
-		"UPDATE session SET session_refresh_hash=?, session_expires_at=? WHERE session_id=?;",
+		"UPDATE session SET session_refresh_hash=?, session_expires_at=? WHERE session_id=? AND session_refresh_hash=?;",
 		session.RefreshHash,
 		session.ExpiresAt,
 		session.Identifier,
+		oldRefreshHash,
 	)
 	if err != nil {
 		return fmt.Errorf("error updating session: %v", err)
@@ -120,7 +124,7 @@ func (s *SQLite) UpdateSession(session types.Session) error {
 		return fmt.Errorf("error checking rows affected on update session: %v", err)
 	}
 	if rows != 1 {
-		return fmt.Errorf("error updating session, rows affected: %v", rows)
+		return database.ErrSessionChanged
 	}
 	return nil
 }

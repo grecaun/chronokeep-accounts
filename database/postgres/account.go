@@ -63,7 +63,7 @@ func (p *Postgres) getAccountInternal(email *string, id *int64) (*types.Account,
 	if email != nil {
 		res, err = db.Query(
 			ctx,
-			"SELECT "+accountColumns+" FROM account WHERE account_deleted=FALSE AND account_email=$1;",
+			"SELECT "+accountColumns+" FROM account WHERE account_deleted=FALSE AND LOWER(account_email)=LOWER($1);",
 			email,
 		)
 	} else if id != nil {
@@ -270,7 +270,7 @@ func (p *Postgres) UpdateAccount(account types.Account) error {
 	defer cancelfunc()
 	res, err := db.Exec(
 		ctx,
-		"UPDATE account SET account_name=$1, account_type=$2 WHERE account_deleted=FALSE AND account_email=$3",
+		"UPDATE account SET account_name=$1, account_type=$2 WHERE account_deleted=FALSE AND LOWER(account_email)=LOWER($3)",
 		account.Name,
 		account.Type,
 		account.Email,
@@ -294,7 +294,7 @@ func (p *Postgres) ChangePassword(email, newPassword string) error {
 	defer cancelfunc()
 	res, err := db.Exec(
 		ctx,
-		"UPDATE account SET account_password=$1 WHERE account_email=$2;",
+		"UPDATE account SET account_password=$1 WHERE account_deleted=FALSE AND LOWER(account_email)=LOWER($2);",
 		newPassword,
 		email,
 	)
@@ -317,7 +317,7 @@ func (p *Postgres) ChangeEmail(oldEmail, newEmail string) error {
 	defer cancelfunc()
 	res, err := db.Exec(
 		ctx,
-		"UPDATE account SET account_email=$1 WHERE account_email=$2;",
+		"UPDATE account SET account_email=$1 WHERE account_deleted=FALSE AND LOWER(account_email)=LOWER($2);",
 		newEmail,
 		oldEmail,
 	)
@@ -330,8 +330,8 @@ func (p *Postgres) ChangeEmail(oldEmail, newEmail string) error {
 	return nil
 }
 
-// InvalidPassword Increments/locks an account due to an invalid password. Locking an account
-// also logs it out everywhere.
+// InvalidPassword Increments/locks an account due to an invalid password. The lock only stops new
+// logins: the account's sessions keep working, so guessing someone's password can't log them out.
 func (p *Postgres) InvalidPassword(account types.Account) error {
 	db, err := p.GetDB()
 	if err != nil {
@@ -352,7 +352,7 @@ func (p *Postgres) InvalidPassword(account types.Account) error {
 	res, err := db.Exec(
 		ctx,
 		"UPDATE account SET account_locked=$1, account_wrong_pass=$2, account_locked_until=$3, "+
-			"account_lockouts=$4 WHERE account_email=$5;",
+			"account_lockouts=$4 WHERE account_deleted=FALSE AND LOWER(account_email)=LOWER($5);",
 		pAcc.Locked,
 		pAcc.WrongPassAttempts,
 		pAcc.LockedUntil,
@@ -364,16 +364,6 @@ func (p *Postgres) InvalidPassword(account types.Account) error {
 	}
 	if res.RowsAffected() != 1 {
 		return fmt.Errorf("error updating invalid password information, rows affected: %v", res.RowsAffected())
-	}
-	if pAcc.Locked {
-		_, err = db.Exec(
-			ctx,
-			"DELETE FROM session WHERE account_id=$1;",
-			pAcc.Identifier,
-		)
-		if err != nil {
-			return fmt.Errorf("error deleting sessions for locked account: %v", err)
-		}
 	}
 	return nil
 }
@@ -399,7 +389,7 @@ func (p *Postgres) ValidPassword(account types.Account) error {
 	_, err = db.Exec(
 		ctx,
 		"UPDATE account SET account_wrong_pass=0, account_locked=FALSE, account_locked_until=0, "+
-			"account_lockouts=0 WHERE account_email=$1;",
+			"account_lockouts=0 WHERE account_deleted=FALSE AND LOWER(account_email)=LOWER($1);",
 		account.Email,
 	)
 	if err != nil {
@@ -422,7 +412,7 @@ func (p *Postgres) UnlockAccount(account types.Account) error {
 	res, err := db.Exec(
 		ctx,
 		"UPDATE account SET account_wrong_pass=0, account_locked=FALSE, account_locked_until=0, "+
-			"account_lockouts=0 WHERE account_email=$1;",
+			"account_lockouts=0 WHERE account_deleted=FALSE AND LOWER(account_email)=LOWER($1);",
 		account.Email,
 	)
 	if err != nil {
@@ -445,7 +435,7 @@ func (p *Postgres) LockAccount(account types.Account) error {
 	defer cancelfunc()
 	res, err := db.Exec(
 		ctx,
-		"UPDATE account SET account_locked=TRUE, account_locked_until=$1 WHERE account_email=$2;",
+		"UPDATE account SET account_locked=TRUE, account_locked_until=$1 WHERE account_deleted=FALSE AND LOWER(account_email)=LOWER($2);",
 		database.LockedForever,
 		account.Email,
 	)

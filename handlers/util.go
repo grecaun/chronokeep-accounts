@@ -55,7 +55,7 @@ func retrieveToken(r *http.Request) (string, error) {
 
 // checkAccessToken checks an access token and returns the account and session it belongs to. It
 // fails if the token's been tampered with or has expired, if the session's been closed by logging
-// out, or if the account's been deleted or locked.
+// out, or if the account's been deleted or locked by an admin.
 func checkAccessToken(token string) (*types.Account, *types.Session, error) {
 	claims, err := auth.ParseAccessToken(publicKey, token)
 	if err != nil {
@@ -82,7 +82,7 @@ func checkAccessToken(token string) (*types.Account, *types.Session, error) {
 	if account == nil {
 		return nil, nil, errors.New("account not found")
 	}
-	if account.Locked {
+	if account.LockedByAdmin() {
 		return nil, nil, errors.New("account locked")
 	}
 	return account, session, nil

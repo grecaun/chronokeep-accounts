@@ -21,6 +21,7 @@ package types
 import (
 	"errors"
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/go-playground/validator/v10"
@@ -49,6 +50,17 @@ type Account struct {
 	Lockouts int `json:"-"`
 	// Access is the account type for each API this account can use, keyed by the API's name.
 	Access map[string]string `json:"access"`
+}
+
+// LockedForever is the LockedUntil of an account an admin locked. It stays locked until an admin
+// unlocks it.
+const LockedForever int64 = math.MaxInt64
+
+// LockedByAdmin is true for an account an admin has locked. Only that kind of lock ends the
+// account's sessions and turns its tokens away. A lock from wrong passwords only stops new logins,
+// or anyone who knows an email could log its owner out everywhere just by guessing wrong.
+func (a *Account) LockedByAdmin() bool {
+	return a.Locked && a.LockedUntil == LockedForever
 }
 
 // CheckLock unlocks the account if its lock has run out. The stored lock stays until the next login
