@@ -159,6 +159,9 @@ Root's crontab can then run `update.sh` every hour and restart the service at 00
 day's log is its own file, and run `zip-logs.sh` at 04:00 on the 1st
 to archive the previous month's logs, the same as results and remote.
 
+`deploy/fail2ban/` has fail2ban jails that block, in the server's firewall, IPs the API bans for
+probing and IPs that keep failing to log in. Its README says how to install and check them.
+
 ## Moving accounts over from results and remote
 
 ```sh
