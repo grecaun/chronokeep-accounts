@@ -232,6 +232,35 @@ func (m *MySQL) AddAccount(account types.Account) (*types.Account, error) {
 	}, nil
 }
 
+// GetDeletedAccountIDs Gets the id of every account that's been deleted, so the other APIs can stop
+// taking their keys.
+func (m *MySQL) GetDeletedAccountIDs() ([]int64, error) {
+	db, err := m.GetDB()
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancelfunc := context.WithTimeout(context.Background(), time.Second*5)
+	defer cancelfunc()
+	res, err := db.QueryContext(
+		ctx,
+		"SELECT account_id FROM account WHERE account_deleted=TRUE ORDER BY account_id;",
+	)
+	if err != nil {
+		return nil, fmt.Errorf("error retrieving deleted accounts: %v", err)
+	}
+	defer res.Close()
+	ids := make([]int64, 0)
+	for res.Next() {
+		var id int64
+		err = res.Scan(&id)
+		if err != nil {
+			return nil, fmt.Errorf("error getting deleted account: %v", err)
+		}
+		ids = append(ids, id)
+	}
+	return ids, nil
+}
+
 // DeleteAccount Deletes an account from view, does not permanently delete from database.
 // It also logs the account out everywhere.
 func (m *MySQL) DeleteAccount(id int64) error {

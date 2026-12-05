@@ -46,6 +46,7 @@ type Database interface {
 	GetAccount(email string) (*types.Account, error)
 	GetAccountByID(id int64) (*types.Account, error)
 	GetAccounts() ([]types.Account, error)
+	GetDeletedAccountIDs() ([]int64, error)
 	AddAccount(account types.Account) (*types.Account, error)
 	DeleteAccount(id int64) error
 	UpdateAccount(account types.Account) error

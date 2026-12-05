@@ -113,6 +113,39 @@ func (h Handler) InternalGetAccounts(c *echo.Context) error {
 	})
 }
 
+// InternalGetInactiveAccounts tells another API which accounts' keys to stop taking: accounts that
+// were deleted, were locked by an admin, or can't use that API anymore. Keys belong to the other API,
+// so it asks every so often instead of checking with the accounts API on every call.
+func (h Handler) InternalGetInactiveAccounts(c *echo.Context) error {
+	var request types.InactiveAccountsRequest
+	if err := c.Bind(&request); err != nil {
+		return getAPIError(c, http.StatusBadRequest, "Invalid Request Body", err)
+	}
+	if err := h.validate.Struct(request); err != nil {
+		return getAPIError(c, http.StatusBadRequest, "Bad Request", err)
+	}
+	if _, ok := types.ServiceTypes[request.Service]; !ok {
+		return getAPIError(c, http.StatusBadRequest, "Unknown API", errors.New("unknown api: "+request.Service))
+	}
+	inactive, err := database.GetDeletedAccountIDs()
+	if err != nil {
+		return getAPIError(c, http.StatusInternalServerError, "Database Error", err)
+	}
+	accounts, err := database.GetAccounts()
+	if err != nil {
+		return getAPIError(c, http.StatusInternalServerError, "Database Error", err)
+	}
+	for _, account := range accounts {
+		// A lock from wrong passwords runs out on its own and doesn't stop the account's keys.
+		if account.LockedByAdmin() || account.ServiceType(request.Service) == "" {
+			inactive = append(inactive, account.Identifier)
+		}
+	}
+	return c.JSON(http.StatusOK, types.InactiveAccountsResponse{
+		Accounts: inactive,
+	})
+}
+
 // InternalAddAccount lets another API add an account that can only use that API, such as results
 // making a registration account for someone to link to theirs. It can't make admins.
 func (h Handler) InternalAddAccount(c *echo.Context) error {

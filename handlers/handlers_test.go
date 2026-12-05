@@ -398,3 +398,64 @@ func TestInternalKeyCheck(t *testing.T) {
 	assert.NoError(t, checked(echo.New().NewContext(request, response)))
 	assert.Equal(t, http.StatusOK, response.Code)
 }
+
+func TestInternalGetInactiveAccounts(t *testing.T) {
+	h := setupTests(t)
+	admin := login(t, h, adminEmail, "password")
+	inactive := func(service string) []int64 {
+		response := call(t, h.InternalGetInactiveAccounts, types.InactiveAccountsRequest{Service: service}, "")
+		if !assert.Equal(t, http.StatusOK, response.Code) {
+			t.FailNow()
+		}
+		var resp types.InactiveAccountsResponse
+		assert.NoError(t, json.Unmarshal(response.Body.Bytes(), &resp))
+		assert.NotNil(t, resp.Accounts, "an empty list, not null")
+		return resp.Accounts
+	}
+	user, err := database.GetAccount(userEmail)
+	if !assert.NoError(t, err) || !assert.NotNil(t, user) {
+		t.FailNow()
+	}
+	remoteOnly, err := database.AddAccount(types.Account{
+		Name:     "Remote Only",
+		Email:    "remoteonly@test.com",
+		Type:     "user",
+		Password: testHash,
+		Access:   map[string]string{"remote": "free"},
+	})
+	if !assert.NoError(t, err) {
+		t.FailNow()
+	}
+	adminAccount, err := database.GetAccount(adminEmail)
+	if !assert.NoError(t, err) || !assert.NotNil(t, adminAccount) {
+		t.FailNow()
+	}
+
+	t.Log("An account that can't use an API is inactive there, and admins can use every API.")
+	assert.Equal(t, []int64{remoteOnly.Identifier}, inactive("results"))
+	assert.Equal(t, []int64{user.Identifier}, inactive("remote"))
+
+	t.Log("Running out of password attempts doesn't make an account inactive.")
+	for i := 0; i < 5; i++ {
+		call(t, h.Login, types.LoginRequest{Email: userEmail, Password: "wrong password"}, "")
+	}
+	locked, err := database.GetAccount(userEmail)
+	if assert.NoError(t, err) && assert.NotNil(t, locked) {
+		assert.True(t, locked.Locked)
+	}
+	assert.NotContains(t, inactive("results"), user.Identifier)
+
+	t.Log("An admin lock makes it inactive until it's unlocked.")
+	assert.Equal(t, http.StatusOK, call(t, h.Lock, types.DeleteAccountRequest{Email: userEmail}, admin.Token).Code)
+	assert.Contains(t, inactive("results"), user.Identifier)
+	assert.Equal(t, http.StatusOK, call(t, h.Unlock, types.DeleteAccountRequest{Email: userEmail}, admin.Token).Code)
+	assert.NotContains(t, inactive("results"), user.Identifier)
+
+	t.Log("A deleted account stays inactive.")
+	assert.NoError(t, database.DeleteAccount(user.Identifier))
+	assert.ElementsMatch(t, []int64{user.Identifier, remoteOnly.Identifier}, inactive("results"))
+	assert.NotContains(t, inactive("results"), adminAccount.Identifier)
+
+	assert.Equal(t, http.StatusBadRequest, call(t, h.InternalGetInactiveAccounts, types.InactiveAccountsRequest{Service: "nothing"}, "").Code)
+	assert.Equal(t, http.StatusBadRequest, call(t, h.InternalGetInactiveAccounts, types.InactiveAccountsRequest{}, "").Code)
+}

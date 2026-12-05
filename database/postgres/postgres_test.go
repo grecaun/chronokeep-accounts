@@ -148,10 +148,19 @@ func TestAccountsAndAccess(t *testing.T) {
 		assert.Equal(t, "Renamed", account.Name)
 		assert.Equal(t, "admin", account.Type)
 	}
+	deleted, err := o.GetDeletedAccountIDs()
+	if assert.NoError(t, err) {
+		assert.NotNil(t, deleted)
+		assert.Empty(t, deleted)
+	}
 	assert.NoError(t, o.DeleteAccount(added.Identifier))
 	account, err = o.GetAccount("new@test.com")
 	assert.NoError(t, err)
 	assert.Nil(t, account)
+	deleted, err = o.GetDeletedAccountIDs()
+	if assert.NoError(t, err) {
+		assert.Equal(t, []int64{added.Identifier}, deleted)
+	}
 }
 
 func TestSessions(t *testing.T) {

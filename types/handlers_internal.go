@@ -51,6 +51,17 @@ type InternalAddAccountRequest struct {
 	Type     string `json:"type" validate:"required"`
 }
 
+// InactiveAccountsRequest Struct used by an API to ask which accounts' keys it should stop taking.
+type InactiveAccountsRequest struct {
+	Service string `json:"service" validate:"required"`
+}
+
+// InactiveAccountsResponse Struct used to give an API the ids of accounts that were deleted, were
+// locked by an admin, or can't use that API anymore.
+type InactiveAccountsResponse struct {
+	Accounts []int64 `json:"accounts"`
+}
+
 // PublicKeyResponse Struct used to hand out the key that signs access tokens, so an API could
 // check them itself.
 type PublicKeyResponse struct {

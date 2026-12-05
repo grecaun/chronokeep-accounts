@@ -86,6 +86,7 @@ firewall should keep everyone but the other APIs away from. Every call also need
 | `POST /verify` | `{token, service}`. Returns `{account, type}`: 401 for a bad, expired or logged out token, 403 if the account can't use that API. |
 | `POST /account` | `{email}` or `{id}`. Returns `{account}`. |
 | `GET /accounts` | Every account. |
+| `POST /accounts/inactive` | `{service}`. Returns `{accounts}`, the ids of accounts that were deleted, were locked by an admin, or can't use that API. Results and remote ask for this every minute and stop taking those accounts' API keys. A lock from wrong passwords isn't included. |
 | `POST /account/add` | `{name, email, password, service, type}`. Adds an account that can only use that API, as that type, such as a registration account results makes to link to someone's. It can't add admins. 409 if the email is taken. |
 | `GET /key` | The public key that checks access tokens. |
 | `/health` | Needs no key. |

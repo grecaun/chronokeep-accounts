@@ -57,6 +57,7 @@ func (h Handler) BindInternal(group *echo.Group) {
 	group.POST("/verify", h.Verify)
 	group.POST("/account", h.InternalGetAccount)
 	group.GET("/accounts", h.InternalGetAccounts)
+	group.POST("/accounts/inactive", h.InternalGetInactiveAccounts)
 	group.POST("/account/add", h.InternalAddAccount)
 	group.GET("/key", h.PublicKey)
 }
